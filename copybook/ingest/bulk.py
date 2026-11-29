@@ -388,7 +388,9 @@ def reread_amended(start: float, after: str | None = None) -> str:
     the book, NEW HOLDINGS lines are merged in), even when has_full_book() calls the stored book complete. Neither the
     data sets (two windows per period) nor the shard refresh (a filer's latest period only) re-reads an older period:
     Allianz Asset Management's 2026Q2 RESTATEMENT of Sep 2 ($123.1B) never replaced the Aug 14 original ($112.2B) in fb/.
-    Every full run; the log names the stored books still behind an amendment (0 once each has been read again)."""
+    Every full run; the log names the stored books still behind an amendment (0 once each has been read again), and
+    those kept as stored because their base fails its own cover check (Taconic 2025Q1, Exor 2026Q1/Q2): a book already
+    known wrong doesn't change here, not even by losing amendments it holds."""
     if after is None:
         from ingest.datasets import windows
         after = max(w[1] for w in windows()).isoformat()
@@ -399,7 +401,7 @@ def reread_amended(start: float, after: str | None = None) -> str:
                 behind(read_json(FB / a["quarter"] / f"{a['cik']}.json"), acc, a["filing_date"]):
             todo.setdefault(a["cik"], {}).setdefault(a["quarter"], []).append((acc, a["type"]))
     kinds = [t for qs in todo.values() for accs in qs.values() for _, t in accs]
-    fixed, left = [], []
+    fixed, left, kept = [], [], []
     for cik, qs in sorted(todo.items()):
         if time.monotonic() - start > AMEND_BUDGET_S:
             left.extend(f"{cik}/{q}" for q in qs)
@@ -413,6 +415,9 @@ def reread_amended(start: float, after: str | None = None) -> str:
                 if book is None or any(behind(book, acc, "9999") for acc, _ in accs):
                     left.append(f"{cik}/{q}")  # EDGAR's submissions don't list it yet: the next run tries again
                     continue
+                if any(f.get("skipped") for f in book.get("filings") or []):
+                    kept.append(f"{cik}/{q}")  # its base fails its own cover check: stays as stored for its own fix
+                    continue
                 write_json(FB / q / f"{cik}.json", slim(book, None, FB_COLUMNS) | {"source": "SEC EDGAR"})
                 fixed.append(f"{cik}/{q}")
         except Exception as exc:  # noqa: BLE001 - the next run tries again
@@ -420,7 +425,8 @@ def reread_amended(start: float, after: str | None = None) -> str:
             left.extend(f"{cik}/{q}" for q in qs if f"{cik}/{q}" not in fixed)
     return (f"{sum(len(qs) for qs in todo.values())} stored books behind a 13F-HR/A filed after {after} "
             f"({kinds.count('RESTATEMENT')} RESTATEMENT, {kinds.count('NEW HOLDINGS')} NEW HOLDINGS); read again "
-            f"{len(fixed)}: {' '.join(fixed)}; still behind {len(left)}: {' '.join(left)}")
+            f"{len(fixed)}: {' '.join(fixed)}; still behind {len(left)}: {' '.join(left)}; kept as stored, base fails "
+            f"cover check {len(kept)}: {' '.join(kept)}")
 
 
 def read_json(path: Path) -> dict | None:

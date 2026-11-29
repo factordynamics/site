@@ -132,8 +132,10 @@ def _rows(z: zipfile.ZipFile, name: str):
                 yield dict(zip(header, r))
 
 
-def pick(filings: list[dict]) -> tuple[dict | None, list[dict]]:
+def pick(filings: list[dict], accepted=None) -> tuple[dict | None, list[dict]]:
     """Same rule as build.pick_filings, on data set cover pages."""
+    if accepted is None:
+        from ingest.edgar import accepted_time as accepted
     by_date = lambda f: (f["filing_date"], f["accession"])
     originals = sorted((f for f in filings if not f["amendment"]), key=by_date)
     amends = sorted((f for f in filings if f["amendment"]), key=by_date)
@@ -142,8 +144,23 @@ def pick(filings: list[dict]) -> tuple[dict | None, list[dict]]:
     base = (restated or originals or unknown or [None])[-1]
     if base is None:
         return None, []
-    extra = [f for f in amends if f["amendment_type"] == "NEW HOLDINGS" and f["filing_date"] >= base["filing_date"]]
+    extra = [f for f in amends if f["amendment_type"] == "NEW HOLDINGS" and f["filing_date"] >= base["filing_date"]
+             and not superseded_same_day(f, base, accepted)]
     return base, extra
+
+
+def superseded_same_day(f: dict, base: dict, accepted) -> bool:
+    """A NEW HOLDINGS filed the same day as the RESTATEMENT base but accepted before it is superseded by it, as in
+    build.pick_filings. Data sets carry no acceptance time, so both are read from EDGAR's filing index (Coastal Bridge
+    2025Q1: NEW HOLDINGS 0001725547-25-003736 at 13:55:21, RESTATEMENT -003737 at 13:55:29 on Aug 25). Without
+    both times the same day still counts as after."""
+    if f["filing_date"] != base["filing_date"] or base.get("amendment_type") != "RESTATEMENT":
+        return False
+    fa, ba = accepted(f["cik"], f["accession"]), accepted(base["cik"], base["accession"])
+    if not (fa and ba):
+        print(f"datasets: acceptance time unread for {f['accession']} or {base['accession']}; same day counts as after",
+              flush=True)
+    return bool(fa and ba and fa < ba)
 
 
 def read_period(q: str, zips: list[Path], ciks: set[str] | None = None) -> dict[str, dict]:

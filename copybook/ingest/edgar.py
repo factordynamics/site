@@ -273,6 +273,18 @@ def table_value_total(primary_xml: str | None) -> float | None:
         return None
 
 
+def accepted_time(cik: str, accession: str) -> str:
+    """The filing's acceptance time as its EDGAR index page shows it ("2025-08-25 13:55:29", Eastern); "" when the
+    page can't be read. Only compared between filings of one filer on one day."""
+    url = f"{ARCHIVE_BASE}/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
+    try:
+        page = get(url).decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 - the caller falls back to the filing date
+        return ""
+    m = re.search(r"Accepted</div>\s*<div class=\"info\">([^<]+)<", page)
+    return m.group(1).strip() if m else ""
+
+
 def document_types(cik: str, accession: str) -> dict[str, str]:
     """{file name: document type} from the filing's index page ("INFORMATION TABLE", "13F-HR"); {} when the page
     can't be read or gives no types."""

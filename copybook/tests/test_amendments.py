@@ -40,6 +40,22 @@ class AmendmentTest(unittest.TestCase):
         base, extra = pick_filings([orig, nh, rest], {"n": "NEW HOLDINGS", "r": "RESTATEMENT"})
         self.assertEqual((base.accession, [m.accession for m in extra]), ("r", ["n"]))
 
+    def test_data_set_same_day_new_holdings_accepted_before_a_restatement_is_superseded(self):
+        # Coastal Bridge 2025Q1 (data set): NEW HOLDINGS 0001725547-25-003736 accepted 13:55:21, RESTATEMENT -003737
+        # 13:55:29 on 2025-08-25. Data sets carry no acceptance time; EDGAR's filing index does.
+        from ingest import datasets
+        fl = lambda a, filed, t: {"accession": a, "cik": "1665976", "filing_date": filed, "amendment": bool(t),
+                                  "amendment_type": t}
+        fs = [fl("0001085146-25-002829", "2025-05-08", ""), fl("0001725547-25-003736", "2025-08-25", "NEW HOLDINGS"),
+              fl("0001725547-25-003737", "2025-08-25", "RESTATEMENT")]
+        times = {"0001725547-25-003736": "2025-08-25 13:55:21", "0001725547-25-003737": "2025-08-25 13:55:29"}
+        base, extra = datasets.pick(fs, lambda cik, a: times.get(a, ""))
+        self.assertEqual((base["accession"], extra), ("0001725547-25-003737", []))
+        times["0001725547-25-003736"] = "2025-08-25 13:56:00"  # accepted after: still added
+        self.assertEqual([f["accession"] for f in datasets.pick(fs, lambda cik, a: times.get(a, ""))[1]],
+                         ["0001725547-25-003736"])
+        self.assertEqual(len(datasets.pick(fs, lambda cik, a: "")[1]), 1)  # times unread: the same day counts as after
+
     def test_new_holdings_amendment_that_refiles_the_whole_book_replaces_it(self):
         # First Eagle 2026Q2: a NEW HOLDINGS /A repeating the whole book doubled it ($59.9B + $60.8B).
         def book(acc, rows, at):
@@ -286,7 +302,7 @@ class LateAmendmentTest(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def run_bulk(self):
+    def run_bulk(self, skipped=()):
         from ingest import bulk
         idx = "Form Type   Company Name   CIK   Date Filed   File Name\n---\n" + "".join(
             f"13F-HR/A    FILER {cik}    {cik}    {filed}    edgar/data/{cik}/{acc}.txt\n"
@@ -310,7 +326,8 @@ class LateAmendmentTest(unittest.TestCase):
             base, extra = pick_filings(group, types)
             return {"quarter": "2026Q2", "accession": base.accession, "filing_date": base.filing_date,
                     "amendments": [m.accession for m in extra], "holdings": [],
-                    "filings": [{"accession": m.accession} for m in group]}
+                    "filings": [{"accession": m.accession} | ({"role": "ignored", "skipped": "base fails cover check"}
+                                                              if cik in skipped and m in extra else {}) for m in group]}
         with mock.patch.object(bulk, "get", return_value=idx.encode()), \
                 mock.patch.object(bulk, "fetch_primary_doc", side_effect=doc), \
                 mock.patch.object(bulk, "fetch_submissions", side_effect=subs), \
@@ -336,6 +353,16 @@ class LateAmendmentTest(unittest.TestCase):
         for c, text in untouched.items():  # already includes it; filed inside the data set window
             self.assertEqual((self.fb / "2026Q2" / f"{c}.json").read_text(), text)
         self.assertFalse((self.fb / "2025Q2").exists())  # an unstored quarter is never written
+
+    def test_a_book_whose_base_fails_its_cover_check_is_kept_as_stored(self):
+        # Taconic 2025Q1: the re-read skips its three dollar amendments (base fails cover check), which the stored book
+        # holds; writing it would drop them. A book already known wrong stays as stored for its own fix.
+        stored = (self.fb / "2026Q2" / "0000000001.json").read_text()
+        out = self.run_bulk(skipped={"0000000001"})
+        self.assertEqual((self.fb / "2026Q2" / "0000000001.json").read_text(), stored)
+        self.assertIn("kept as stored, base fails cover check 1: 0000000001/2026Q2", out)
+        self.assertIn("still behind 0", out)
+        self.assertEqual(self.book("0001535323")["accession"], "0001193125-26-379716")  # the others are still read
 
     def test_a_second_run_reads_no_cover_again_and_finds_nothing_behind(self):
         self.run_bulk()
