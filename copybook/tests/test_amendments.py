@@ -381,6 +381,25 @@ class AmendmentUnitsTest(unittest.TestCase):
         roles = {t["accession"]: (t["role"], t.get("skipped")) for t in q["filings"]}
         self.assertEqual(roles["0001085146-25-005222"], ("ignored", "base fails cover check"))
 
+    def test_exor_same_unit_amendment_is_not_merged_into_a_base_off_its_cover(self):
+        # Exor 2026Q1: base 0001193125-26-220683 read as $382,073,022 against a $5,383,777,800 cover; its Nov 13 NEW
+        # HOLDINGS /A ($20,013,532,063, dollars like the base) must not merge into a book already known wrong.
+        base = self.book("0001193125-26-220683", 382_073_022, 382_073_022, False, 5_383_777_800)
+        x = self.book("0001193125-26-459418", 20_013_532_063, 20_013_532_063, False, 20_013_532_063)
+        x["holdings"][0]["cusip"] = "987654321"
+        group = [f("0001193125-26-220683", "13F-HR", "2026-05-13"), f("0001193125-26-459418", "13F-HR/A", "2026-11-13")]
+        for m in group:
+            m.accepted_at = ""
+        loads = {m.accession: b for m, b in zip(group, (base, x))}
+        out = io.StringIO()
+        with mock.patch.object(build, "load_filing", side_effect=lambda cik, m: loads[m.accession]), \
+                mock.patch.object(build, "amend_cover", return_value={"type": "NEW HOLDINGS", "no": 1,
+                                                                    "confidential_treatment_expired": False}), \
+                mock.patch("sys.stdout", out):
+            q = build.load_period("1589122", group, {})
+        self.assertEqual(q["total_value"], 382_073_022)
+        self.assertIn("skip amendment 0001193125-26-459418: base fails cover check", out.getvalue())
+
     def test_same_units_are_left_alone(self):
         base = self.book("b", 5_000, 5_000, False, 5_000)
         x = self.book("a", 700, 700, False, 700)

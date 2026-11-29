@@ -586,7 +586,7 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
         if not x:
             continue
         units = in_base_units(x, loaded)
-        if units is None and not is_refiled_book(loaded, extras, x):
+        if (units is None or fails_cover_check(loaded)) and not is_refiled_book(loaded, extras, x):
             print(f"  skip amendment {m.accession}: base fails cover check ({loaded['accession']} "
                   f"${loaded['total_value']:,.0f} vs cover ${loaded['cover_total'] or 0:,.0f}); left for its own fix", flush=True)
             skipped.append(m.accession)
@@ -613,6 +613,14 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
         if t["accession"] in skipped:
             t["role"], t["skipped"] = "ignored", "base fails cover check"
     return original_disclosure(cik, q, base, group, cache) | {"filings": mark_refiled(trail, refiled)}
+
+
+def fails_cover_check(book: dict) -> bool:
+    """A book whose total is outside 0.8-1.25 of its own cover is known wrong: no NEW HOLDINGS amendment merges into it,
+    whatever its units, so it stays as it is for its own fix (Exor 2026Q1: base $382M against a $5.38B cover; its $20.0B
+    dollar amendment would have made $20.4B)."""
+    c = book.get("cover_total")
+    return bool(c) and not 0.8 <= book["total_value"] / c <= 1.25
 
 
 def in_base_units(x: dict, base: dict) -> dict | None:
