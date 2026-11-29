@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace as M
 
@@ -227,3 +228,106 @@ class CacheUpgradeTest(unittest.TestCase):
             self.assertEqual((load.call_count, build.UPGRADE[0]), (1, 0))
             build.load_period("1", g, old)  # budget spent: the cached quarter is used as before
             self.assertEqual(load.call_count, 1)
+
+
+class LateAmendmentTest(unittest.TestCase):
+    """bulk.reread_amended: a 13F-HR/A filed after SEC's last 13F data set window replaces (RESTATEMENT) or adds to
+    (NEW HOLDINGS) the stored fb/ book, which neither the data sets nor the latest-period shard refresh re-read."""
+
+    AFTER = "2026-08-31"  # end of the Jun-Aug 2026 data set window
+    COVERS = {  # accession -> (cik, filed, period, type, tableValueTotal)
+        "0001193125-26-379716": ("1535323", "2026-09-02", "06-30-2026", "RESTATEMENT", "123126284393"),  # Allianz AM
+        "0000093751-26-000583": ("93751", "2026-09-22", "06-30-2026", "RESTATEMENT", "3383260349220"),  # State Street
+        "0000000001-26-000009": ("1", "2026-10-01", "06-30-2026", "NEW HOLDINGS", "5000"),  # merged into the book
+        "0000000002-26-000004": ("2", "2026-10-05", "06-30-2026", "NEW HOLDINGS", "700"),  # already in the book
+        "0000000003-26-000002": ("3", "2026-09-10", "06-30-2025", "RESTATEMENT", "100"),  # 2025Q2 isn't stored
+        "0000000004-26-000002": ("4", "2026-08-20", "06-30-2026", "RESTATEMENT", "100"),  # inside the data set
+    }
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from ingest import bulk
+        self.tmp = tempfile.TemporaryDirectory()
+        fb = Path(self.tmp.name) / "fb"
+        books = {  # cik -> (accession, filing_date, amendments, total, source): fb/2026Q2 as stored
+            "0001535323": ("0001193125-26-352414", "2026-08-14", [], 112_182_022_465, "SEC Form 13F data set"),
+            "0000093751": ("0000093751-26-000507", "2026-08-07", [], 3_371_239_854_465, "SEC Form 13F data set"),
+            "0000000001": ("0000000001-26-000001", "2026-08-10", [], 9_000, "SEC Form 13F data set"),
+            "0000000002": ("0000000002-26-000001", "2026-08-10", ["0000000002-26-000004"], 700, "SEC EDGAR"),
+            "0000000004": ("0000000004-26-000001", "2026-08-10", [], 50, "SEC Form 13F data set"),
+        }
+        for cik, (acc, filed, amends, total, source) in books.items():
+            p = fb / "2026Q2" / f"{cik}.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"ok": True, "cik": cik, "quarter": "2026Q2", "accession": acc, "filing_date": filed,
+                                     "amendments": amends, "total_value": total, "source": source}))
+        (fb / "2025Q4").mkdir()
+        self.fb, self.patches = fb, [mock.patch.object(bulk, "FB", fb),
+                                     mock.patch.object(bulk, "LATE_AMEND", fb / ".late_amendments.json")]
+        for p in self.patches:
+            p.start()
+        self.docs = 0
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def run_bulk(self):
+        from ingest import bulk
+        idx = "Form Type   Company Name   CIK   Date Filed   File Name\n---\n" + "".join(
+            f"13F-HR/A    FILER {cik}    {cik}    {filed}    edgar/data/{cik}/{acc}.txt\n"
+            for acc, (cik, filed, *_rest) in self.COVERS.items()) + "13F-HR      OTHER    9    2026-09-03    x.txt\n"
+
+        def doc(cik, acc):
+            self.docs += 1
+            _, _, per, typ, total = self.COVERS[acc]
+            return (f"<edgarSubmission><reportCalendarOrQuarter>{per}</reportCalendarOrQuarter><amendmentType>{typ}"
+                    f"</amendmentType><tableValueTotal>{total}</tableValueTotal></edgarSubmission>")
+
+        def subs(cik):
+            rows = [(f"13F-HR{'/A' if a in self.COVERS else ''}", a, filed, "2026-06-30")
+                    for a, filed in [(json.loads((self.fb / "2026Q2" / f"{cik}.json").read_text())["accession"],
+                                      json.loads((self.fb / "2026Q2" / f"{cik}.json").read_text())["filing_date"])]
+                    + [(a, c[1]) for a, c in self.COVERS.items() if c[0].zfill(10) == cik]]
+            return NewestQuarterTest.subs(None, *rows) | {"name": f"FILER {cik}"}
+
+        def load(cik, group, cache):  # the live ingest's pick: latest RESTATEMENT is the base, NEW HOLDINGS added
+            types = {a: c[3] for a, c in self.COVERS.items()}
+            base, extra = pick_filings(group, types)
+            return {"quarter": "2026Q2", "accession": base.accession, "filing_date": base.filing_date,
+                    "amendments": [m.accession for m in extra], "holdings": [],
+                    "filings": [{"accession": m.accession} for m in group]}
+        with mock.patch.object(bulk, "get", return_value=idx.encode()), \
+                mock.patch.object(bulk, "fetch_primary_doc", side_effect=doc), \
+                mock.patch.object(bulk, "fetch_submissions", side_effect=subs), \
+                mock.patch.object(bulk, "load_period", side_effect=load):
+            return bulk.reread_amended(__import__("time").monotonic(), self.AFTER)
+
+    def book(self, cik):
+        return json.loads((self.fb / "2026Q2" / f"{cik}.json").read_text())
+
+    def test_restated_and_added_books_are_read_again_and_nothing_else(self):
+        untouched = {c: (self.fb / "2026Q2" / f"{c}.json").read_text() for c in ("0000000002", "0000000004")}
+        out = self.run_bulk()
+        self.assertIn("3 stored books behind", out)
+        self.assertIn("(2 RESTATEMENT, 1 NEW HOLDINGS)", out)
+        self.assertIn("still behind 0", out)
+        # Allianz 2026Q2 and State Street 2026Q2 (both data-set books): the RESTATEMENT is the book now.
+        for cik, acc in (("0001535323", "0001193125-26-379716"), ("0000093751", "0000093751-26-000583")):
+            b = self.book(cik)
+            self.assertEqual((b["accession"], b["filing_date"] > self.AFTER, b["source"]), (acc, True, "SEC EDGAR"))
+        # A NEW HOLDINGS amendment is merged into the original, which stays the base.
+        self.assertEqual((self.book("0000000001")["accession"], self.book("0000000001")["amendments"]),
+                         ("0000000001-26-000001", ["0000000001-26-000009"]))
+        for c, text in untouched.items():  # already includes it; filed inside the data set window
+            self.assertEqual((self.fb / "2026Q2" / f"{c}.json").read_text(), text)
+        self.assertFalse((self.fb / "2025Q2").exists())  # an unstored quarter is never written
+
+    def test_a_second_run_reads_no_cover_again_and_finds_nothing_behind(self):
+        self.run_bulk()
+        read = self.docs
+        out = self.run_bulk()
+        self.assertEqual(self.docs, read)
+        self.assertIn("0 stored books behind", out)

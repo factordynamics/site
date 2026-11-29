@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -23,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ingest.build import WEB, amend_type, load_period, quarter_label
-from ingest.edgar import fetch_submissions, get, list_13f, list_notices, quarter_groups
+from ingest.edgar import fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, quarter_groups
 from ingest.universe import parse_index, slugify
 
 DATA = WEB / "data"
@@ -284,6 +285,7 @@ def main() -> int:
     print(f"bulk: newest quarter unreadable for {len(unreadable)} filers, last book kept, retried next run: "
           f"{unreadable[:20]}", flush=True)
     print(f"bulk: late filings backfilled: {backfill_late(order, time.monotonic())}", flush=True)
+    print(f"bulk: late amendments: {reread_amended(time.monotonic())}", flush=True)
     return 0
 
 
@@ -326,6 +328,106 @@ def backfill_late(order: list[dict], start: float) -> str:
                 continue
         write_json(dest, rec | {"backfill_checked": key})
     return f"{added} books for {looked} filers looked up"
+
+
+LATE_AMEND = FB / ".late_amendments.json"  # accession -> cover of each 13F-HR/A filed after SEC's last data set
+AMEND_BUDGET_S = float(os.environ.get("COPYBOOK_AMEND_BUDGET_S", "900"))
+
+
+def late_amendments(after: str) -> dict[str, dict]:
+    """Every 13F-HR/A in EDGAR's form index filed after `after` (the end of SEC's last published 13F data set window):
+    accession -> {cik, quarter, type, filing_date, value_total} from its cover page. Covers never change, so each is
+    read once and kept in the fb/ cache (LATE_AMEND)."""
+    seen = {}
+    try:
+        seen = json.loads(LATE_AMEND.read_text()) if LATE_AMEND.exists() else {}
+    except ValueError:
+        pass
+    y, n = int(after[:4]), (int(after[5:7]) - 1) // 3 + 1
+    today = date.today()
+    while (y, n) <= (today.year, (today.month - 1) // 3 + 1):
+        idx = get(f"https://www.sec.gov/Archives/edgar/full-index/{y}/QTR{n}/form.idx").decode("latin-1")
+        for line in idx.splitlines():
+            if not line.startswith("13F-HR/A "):
+                continue
+            parts = line.split()
+            filed, cik = parts[-2], parts[-3].zfill(10)
+            acc = parts[-1].rsplit("/", 1)[-1].removesuffix(".txt")
+            if filed <= after or acc in seen:
+                continue
+            doc = fetch_primary_doc(cik, acc)
+            if doc is None:  # not readable yet: the next run tries again
+                continue
+            seen[acc] = amendment_fields(cik, filed, doc)
+        n, y = (1, y + 1) if n == 4 else (n + 1, y)
+    write_json(LATE_AMEND, seen)
+    return {a: v for a, v in seen.items() if v["filing_date"] > after}
+
+
+def amendment_fields(cik: str, filed: str, doc: str) -> dict:
+    """The cover fields reread_amended needs from a 13F-HR/A primary_doc.xml."""
+    tag = lambda k: (m.group(1) if (m := re.search(rf"<(?:\w+:)?{k}>\s*([^<]+?)\s*<", doc, re.I)) else "")
+    per = tag("reportCalendarOrQuarter")  # MM-DD-YYYY
+    total = tag("tableValueTotal")
+    return {"cik": cik, "filing_date": filed, "type": tag("amendmentType").upper(),
+            "quarter": quarter_label(f"{per[6:10]}-{per[:2]}-{per[3:5]}") if len(per) == 10 else None,
+            "value_total": float(total) if re.fullmatch(r"[0-9.]+", total) else None}
+
+
+def behind(book: dict | None, acc: str, filed: str) -> bool:
+    """A stored book that predates this amendment and doesn't already include it."""
+    if not book or not book.get("ok"):
+        return False
+    known = {book.get("accession"), *(book.get("amendments") or []), *(f.get("accession") for f in book.get("filings") or [])}
+    return acc not in known and (book.get("filing_date") or "") < filed
+
+
+def reread_amended(start: float, after: str | None = None) -> str:
+    """fb/ books a 13F-HR/A filed after SEC's last 13F data set replaced (RESTATEMENT) or added to (NEW HOLDINGS): the
+    period is read again from EDGAR and picked as the live ingest picks it (build.pick_filings: the latest RESTATEMENT is
+    the book, NEW HOLDINGS lines are merged in), even when has_full_book() calls the stored book complete. Neither the
+    data sets (two windows per period) nor the shard refresh (a filer's latest period only) re-reads an older period:
+    Allianz Asset Management's 2026Q2 RESTATEMENT of Sep 2 ($123.1B) never replaced the Aug 14 original ($112.2B) in fb/.
+    Every full run; the log names the stored books still behind an amendment (0 once each has been read again)."""
+    if after is None:
+        from ingest.datasets import windows
+        after = max(w[1] for w in windows()).isoformat()
+    stored = {p.name for p in FB.glob("*Q?") if p.is_dir()}
+    todo: dict[str, dict[str, list]] = {}  # cik -> quarter -> [(accession, type)]
+    for acc, a in sorted(late_amendments(after).items()):
+        if a["quarter"] in stored and a["type"] in ("RESTATEMENT", "NEW HOLDINGS") and \
+                behind(read_json(FB / a["quarter"] / f"{a['cik']}.json"), acc, a["filing_date"]):
+            todo.setdefault(a["cik"], {}).setdefault(a["quarter"], []).append((acc, a["type"]))
+    kinds = [t for qs in todo.values() for accs in qs.values() for _, t in accs]
+    fixed, left = [], []
+    for cik, qs in sorted(todo.items()):
+        if time.monotonic() - start > AMEND_BUDGET_S:
+            left.extend(f"{cik}/{q}" for q in qs)
+            continue
+        try:
+            subs = fetch_submissions(cik)
+            groups = {quarter_label(g[0].report_date): g for g in quarter_groups(list_13f(subs), 12)}
+            for q, accs in sorted(qs.items()):
+                loaded = load_period(cik, groups[q], {}) if q in groups else None
+                book = {"ok": True, "cik": cik, "name": subs.get("name") or "", **loaded} if loaded else None
+                if book is None or any(behind(book, acc, "9999") for acc, _ in accs):
+                    left.append(f"{cik}/{q}")  # EDGAR's submissions don't list it yet: the next run tries again
+                    continue
+                write_json(FB / q / f"{cik}.json", slim(book, None, FB_COLUMNS) | {"source": "SEC EDGAR"})
+                fixed.append(f"{cik}/{q}")
+        except Exception as exc:  # noqa: BLE001 - the next run tries again
+            print(f"bulk: late amendment {cik}: {exc}", flush=True)
+            left.extend(f"{cik}/{q}" for q in qs if f"{cik}/{q}" not in fixed)
+    return (f"{sum(len(qs) for qs in todo.values())} stored books behind a 13F-HR/A filed after {after} "
+            f"({kinds.count('RESTATEMENT')} RESTATEMENT, {kinds.count('NEW HOLDINGS')} NEW HOLDINGS); read again "
+            f"{len(fixed)}: {' '.join(fixed)}; still behind {len(left)}: {' '.join(left)}")
+
+
+def read_json(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text()) if path.exists() else None
+    except ValueError:
+        return None
 
 
 if __name__ == "__main__":
