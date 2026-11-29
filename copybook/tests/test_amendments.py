@@ -331,3 +331,34 @@ class LateAmendmentTest(unittest.TestCase):
         out = self.run_bulk()
         self.assertEqual(self.docs, read)
         self.assertIn("0 stored books behind", out)
+
+
+class AmendmentUnitsTest(unittest.TestCase):
+    """build.in_base_units: a NEW HOLDINGS amendment takes its base book's unit verdict."""
+
+    def book(self, acc, value, filed, thousands, cover):
+        h = {"issuer": "X", "title": "COM", "cusip": "123456789", "ticker": None, "value": value, "value_as_filed": filed,
+             "shares": 1000, "put_call": None, "shares_type": "SH"}
+        return {"accession": acc, "holdings": [h], "total_value": value, "values_in_thousands": thousands,
+                "cover_total": cover, "unit_fix": 1.0}
+
+    def test_intrepid_amendment_stays_in_dollars_beside_a_dollar_book(self):
+        # Intrepid 2026Q2: book in dollars ($281,850,518 cover); its one-line /A of $240,108 was read as $240.1M.
+        base = self.book("0001092838-26-000003", 281_850_518, 281_850_518, False, 281_850_518)
+        x = self.book("0001092838-26-000004", 240_108_000, 240_108, True, 240_108_000)
+        got = build.in_base_units(x, base)
+        self.assertEqual((got["holdings"][0]["value"], got["total_value"], got["cover_total"], got["values_in_thousands"]),
+                         (240_108, 240_108, 240_108, False))
+
+    def test_greenwich_amendment_is_scaled_beside_a_thousands_book(self):
+        # Greenwich Wealth 2026Q2: book in $000s (cover 2,743,160); its /A line of 4,353,137 was left in dollars.
+        base = self.book("0001439805-26-000004", 2_743_160_000, 2_743_160, True, 2_743_160_000)
+        x = self.book("0001439805-26-000006", 4_353_137, 4_353_137, False, 4_353_137)
+        got = build.in_base_units(x, base)
+        self.assertEqual((got["holdings"][0]["value"], got["cover_total"], got["values_in_thousands"]),
+                         (4_353_137_000, 4_353_137_000, True))
+
+    def test_same_units_are_left_alone(self):
+        base = self.book("b", 5_000, 5_000, False, 5_000)
+        x = self.book("a", 700, 700, False, 700)
+        self.assertIs(build.in_base_units(x, base), x)

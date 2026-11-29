@@ -584,6 +584,7 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
             continue
         if not x:
             continue
+        x = in_base_units(x, loaded)
         if is_refiled_book(loaded, extras, x):
             print(f"  {m.accession}: NEW HOLDINGS amendment re-files the whole book; it replaces "
                   f"{loaded['accession']} (${loaded['total_value'] / 1e9:.2f}B -> ${x['total_value'] / 1e9:.2f}B)", flush=True)
@@ -602,6 +603,21 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
                                          "lines_checked": True}
     q["cover_total"] = sum(b.get("cover_total") or 0 for b in [loaded, *extras]) or None
     return original_disclosure(cik, q, base, group, cache) | {"filings": mark_refiled(trail, refiled)}
+
+
+def in_base_units(x: dict, base: dict) -> dict:
+    """A NEW HOLDINGS amendment read in its base book's units. A one- or two-line amendment can't be judged in thousands
+    or dollars on its own (Intrepid 2026Q2: one $240,108 line read as $240.1M beside a book in dollars; Greenwich Wealth
+    2026Q2: a $4,353,137 line read in dollars beside a book in $000s), so its lines take the base filing's scale."""
+    if bool(x.get("values_in_thousands")) == bool(base.get("values_in_thousands")):
+        return x
+    k = 1000 if base.get("values_in_thousands") else 1
+    rows = [h | {"value": (h["value_as_filed"] if h.get("value_as_filed") is not None else h["value"]) * k} for h in x["holdings"]]
+    cover = x.get("cover_total")
+    if cover:
+        cover = cover * (1000 if k == 1000 and not x.get("values_in_thousands") else 0.001 if k == 1 else 1)
+    return apply_weights(x | {"holdings": rows, "total_value": sum(h["value"] for h in rows), "cover_total": cover,
+                              "values_in_thousands": k == 1000, "unit_fix": 1.0})
 
 
 def original_disclosure(cik: str, q: dict, base, group: list, cache: dict) -> dict:
