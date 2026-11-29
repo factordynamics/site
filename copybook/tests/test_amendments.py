@@ -1,3 +1,4 @@
+import io
 import json
 import unittest
 from types import SimpleNamespace as M
@@ -358,12 +359,27 @@ class AmendmentUnitsTest(unittest.TestCase):
         self.assertEqual((got["holdings"][0]["value"], got["cover_total"], got["values_in_thousands"]),
                          (4_353_137_000, 4_353_137_000, True))
 
-    def test_taconic_amendment_keeps_its_units_beside_a_base_off_its_cover(self):
+    def test_taconic_amendment_is_not_merged_into_a_base_off_its_cover(self):
         # Taconic 2025Q1: base book read as $278.9B in $000s against a $415.9M cover; its Aug 14 /A of $872,788,605
-        # (11 lines, cover equal) stays in dollars rather than taking the base's wrong verdict.
+        # (11 lines, cover equal) is in dollars. Scaling it gave $1.28T; adding it unscaled gives a mixed-unit book.
         base = self.book("0001085146-25-003214", 278_868_407_418, 278_868_407, True, 415_920_636_000)
         x = self.book("0001085146-25-005222", 872_788_605, 872_788_605, False, 872_788_605)
-        self.assertIs(build.in_base_units(x, base), x)
+        self.assertIsNone(build.in_base_units(x, base))
+        group = [f("0001085146-25-003214", "13F-HR", "2025-05-15"), f("0001085146-25-005222", "13F-HR/A", "2025-08-14")]
+        x["holdings"][0]["cusip"] = "987654321"
+        for m in group:
+            m.accepted_at = ""
+        loads = {"0001085146-25-003214": base, "0001085146-25-005222": x}
+        out = io.StringIO()
+        with mock.patch.object(build, "load_filing", side_effect=lambda cik, m: loads[m.accession]), \
+                mock.patch.object(build, "amend_cover", return_value={"type": "NEW HOLDINGS", "no": 1,
+                                                                    "confidential_treatment_expired": False}), \
+                mock.patch("sys.stdout", out):
+            q = build.load_period("1390113", group, {})
+        self.assertEqual(q["total_value"], 278_868_407_418)  # the base book alone, left for its own fix
+        self.assertIn("skip amendment 0001085146-25-005222: base fails cover check", out.getvalue())
+        roles = {t["accession"]: (t["role"], t.get("skipped")) for t in q["filings"]}
+        self.assertEqual(roles["0001085146-25-005222"], ("ignored", "base fails cover check"))
 
     def test_same_units_are_left_alone(self):
         base = self.book("b", 5_000, 5_000, False, 5_000)
