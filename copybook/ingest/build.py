@@ -608,8 +608,12 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
 def in_base_units(x: dict, base: dict) -> dict:
     """A NEW HOLDINGS amendment read in its base book's units. A one- or two-line amendment can't be judged in thousands
     or dollars on its own (Intrepid 2026Q2: one $240,108 line read as $240.1M beside a book in dollars; Greenwich Wealth
-    2026Q2: a $4,353,137 line read in dollars beside a book in $000s), so its lines take the base filing's scale."""
+    2026Q2: a $4,353 line in $000s left in dollars beside a book in $000s), so its lines take the base filing's scale.
+    Only a base whose total agrees with its own cover is trusted: Taconic 2025Q1's base reads $278.9B against a $415.9M
+    cover, and its three dollar amendments must not be scaled up with it."""
     if bool(x.get("values_in_thousands")) == bool(base.get("values_in_thousands")):
+        return x
+    if not base.get("cover_total") or not 0.8 <= base["total_value"] / base["cover_total"] <= 1.25:
         return x
     k = 1000 if base.get("values_in_thousands") else 1
     rows = [h | {"value": (h["value_as_filed"] if h.get("value_as_filed") is not None else h["value"]) * k} for h in x["holdings"]]

@@ -358,6 +358,13 @@ class AmendmentUnitsTest(unittest.TestCase):
         self.assertEqual((got["holdings"][0]["value"], got["cover_total"], got["values_in_thousands"]),
                          (4_353_137_000, 4_353_137_000, True))
 
+    def test_taconic_amendment_keeps_its_units_beside_a_base_off_its_cover(self):
+        # Taconic 2025Q1: base book read as $278.9B in $000s against a $415.9M cover; its Aug 14 /A of $872,788,605
+        # (11 lines, cover equal) stays in dollars rather than taking the base's wrong verdict.
+        base = self.book("0001085146-25-003214", 278_868_407_418, 278_868_407, True, 415_920_636_000)
+        x = self.book("0001085146-25-005222", 872_788_605, 872_788_605, False, 872_788_605)
+        self.assertIs(build.in_base_units(x, base), x)
+
     def test_same_units_are_left_alone(self):
         base = self.book("b", 5_000, 5_000, False, 5_000)
         x = self.book("a", 700, 700, False, 700)
