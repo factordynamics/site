@@ -29,6 +29,17 @@ class AmendmentTest(unittest.TestCase):
         base, extra = pick_filings([late, rest, add, orig], types)
         self.assertEqual((base.accession, [m.accession for m in extra]), ("r", ["b"]))
 
+    def test_same_day_new_holdings_accepted_before_a_restatement_is_superseded(self):
+        # 1607 Capital 2026Q2: NEW HOLDINGS 0001172661-26-004331 at 13:12Z, RESTATEMENT 0001172661-26-004334 at 20:30Z,
+        # both Sep 2; the restatement is the filer's last word. P.A.W. 2026Q1: NEW HOLDINGS after it is still added.
+        orig, nh, rest = f("o", "13F-HR", "2026-08-14"), f("n", "13F-HR/A", "2026-09-02"), f("r", "13F-HR/A", "2026-09-02")
+        orig.accepted_at, nh.accepted_at, rest.accepted_at = "2026-08-14T20:14:48Z", "2026-09-02T13:12:11Z", "2026-09-02T20:30:51Z"
+        base, extra = pick_filings([orig, nh, rest], {"n": "NEW HOLDINGS", "r": "RESTATEMENT"})
+        self.assertEqual((base.accession, extra), ("r", []))
+        nh.accepted_at = "2026-09-02T21:00:00Z"
+        base, extra = pick_filings([orig, nh, rest], {"n": "NEW HOLDINGS", "r": "RESTATEMENT"})
+        self.assertEqual((base.accession, [m.accession for m in extra]), ("r", ["n"]))
+
     def test_new_holdings_amendment_that_refiles_the_whole_book_replaces_it(self):
         # First Eagle 2026Q2: a NEW HOLDINGS /A repeating the whole book doubled it ($59.9B + $60.8B).
         def book(acc, rows, at):

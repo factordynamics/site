@@ -348,9 +348,13 @@ def pick_filings(group: list, types: dict[str, str]):
     base = (restated or originals or unknown or [None])[-1]
     if base is None:
         return None, []
+    at = lambda m: getattr(m, "accepted_at", "") or ""
+    # A same-day NEW HOLDINGS accepted before a RESTATEMENT is superseded by it (1607 Capital 2026Q2: NEW HOLDINGS
+    # 13:12Z, RESTATEMENT 20:30Z on Sep 2); without both acceptance times the same day still counts as after.
     additions = [
         m for m in amends
         if types.get(m.accession) == "NEW HOLDINGS" and m.filing_date >= base.filing_date
+        and not (m.filing_date == base.filing_date and at(m) and at(base) and at(m) < at(base))
     ]
     return base, additions
 
