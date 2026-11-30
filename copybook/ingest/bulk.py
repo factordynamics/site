@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ingest.build import WEB, amend_type, load_period, quarter_label
+from ingest.build import WEB, amend_type, consensus, load_period, quarter_label
+from ingest.parse import dollars_as_filed, row_overstated
 from ingest.edgar import fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, quarter_groups
 from ingest.universe import parse_index, slugify
 
@@ -116,6 +117,62 @@ def has_full_book(rec: dict) -> bool:
         return False
     write_json(path, rec | {"source": "SEC EDGAR"})
     return True
+
+
+def read_x1000_in_dollars(book: dict) -> bool:
+    """A stored book read x1000 though it is in dollars as filed (parse.dollars_as_filed): Decagon 2026Q3, Lennar and
+    the books of every stored quarter the peers price, read before the rule."""
+    cols = book.get("columns") or []
+    if not book.get("ok") or "value_scale" not in cols:
+        return False
+    rows = [dict(zip(cols, r)) for r in book.get("rows") or []]
+    scales = sorted(r.get("value_scale") or 1.0 for r in rows if (r.get("value") or 0) > 0)
+    if not scales or scales[len(scales) // 2] < 300:
+        return False
+    share = [(r.get("cusip"), r.get("value_as_filed") or 0, r.get("shares") or 0) for r in rows
+             if not r.get("put_call") and r.get("shares_type") != "PRN"]
+    return dollars_as_filed(share, book.get("quarter") or "", consensus(), book.get("filing_date") or "")
+
+
+def as_filed_in_dollars(book: dict) -> dict:
+    """The book with every line at its value as filed (the live read's per-line check still takes a share line priced
+    above $20k a share down by 1000), its cover as filed and its unit fields reset: in dollars, unit_fix 1."""
+    cols = book["columns"]
+    ix = {c: i for i, c in enumerate(cols)}
+    rows = []
+    for r in book["rows"]:
+        r = list(r)
+        v = r[ix["value_as_filed"]] or 0
+        if not r[ix["put_call"]] and r[ix["shares_type"]] != "PRN" and row_overstated(r[ix["cusip"]], v, r[ix["shares"]] or 0):
+            v /= 1000
+        r[ix["value"]] = int(v)
+        r[ix["value_scale"]] = float(f"{v / r[ix['value_as_filed']]:.6g}") if r[ix["value_as_filed"]] else 1.0
+        r[ix["value_adjusted"]] = abs(v - (r[ix["value_as_filed"]] or 0)) > 0.5
+        rows.append(r)
+    rows.sort(key=lambda r: -(r[ix["value"]] or 0))
+    filed = sum(r[ix["value_as_filed"]] or 0 for r in rows)
+    c = book.get("cover_total")
+    cover = c / 1000 if c and filed and abs(c / 1000 - filed) <= 0.01 * filed else c
+    return book | {"rows": rows, "total_value": round(sum(r[ix["value"]] for r in rows)), "cover_total": cover,
+                   "values_in_thousands": False, "unit_fix": 1.0}
+
+
+def fix_units_in_place() -> str:
+    """Every stored fb/ book read x1000 though in dollars as filed (read_x1000_in_dollars) is rewritten from its own
+    as-filed values, every quarter, with no EDGAR request; its public shard (f/, same accession) takes the new unit
+    fields and enrich.fix_shards rebuilds its rows from the book. Idempotent: a fixed book is not flagged again."""
+    fixed = []
+    for p in sorted(FB.glob("*Q?/*.json")):
+        book = read_json(p)
+        if not book or not read_x1000_in_dollars(book):
+            continue
+        new = as_filed_in_dollars(book)
+        write_json(p, new)
+        shard = read_json(OUT / p.name)
+        if shard and shard.get("accession") == new.get("accession") and shard.get("quarter") == new.get("quarter"):
+            write_json(OUT / p.name, shard | {k: new[k] for k in ("cover_total", "values_in_thousands", "unit_fix")})
+        fixed.append(f"{p.parent.name}/{p.stem} ${book.get('total_value') or 0:,.0f}->${new['total_value']:,.0f}")
+    return f"{len(fixed)} books read x1000 though in dollars as filed, now as filed: {' '.join(fixed)}"
 
 
 class NewestUnreadable(Exception):
@@ -286,6 +343,7 @@ def main() -> int:
           f"{unreadable[:20]}", flush=True)
     print(f"bulk: late filings backfilled: {backfill_late(order, time.monotonic())}", flush=True)
     print(f"bulk: late amendments: {reread_amended(time.monotonic())}", flush=True)
+    print(f"bulk: units: {fix_units_in_place()}", flush=True)
     return 0
 
 

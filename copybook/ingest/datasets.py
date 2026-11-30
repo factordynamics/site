@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ingest.edgar import ARCHIVE_BASE, get
-from ingest.parse import ABOVE_20K, DOLLARS_FROM, unit_fix
+from ingest.parse import ABOVE_20K, DOLLARS_FROM, dollars_as_filed, unit_fix
 from ingest.managers import clean_name
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
@@ -273,7 +273,10 @@ def book(q: str, base: dict, extra: list[dict], books: dict, lines: dict) -> dic
                 merged[key] = r[:5] + [v] + r[6:]
     rows = [r + [first[k], filed[k]] for k, r in merged.items()]
     # Same implied-price checks as the live ingest (filing-level, then single lines).
-    factor = unit_fix([(r[5], r[4]) for r in rows if not r[3] and r[6] == "SH"])
+    from ingest.build import consensus  # build imports this module
+    dollars = dollars_as_filed([(r[2], r[8], r[4]) for r in rows if not r[3] and r[6] == "SH"], q, consensus(),
+                               base["filing_date"])  # no cover here: the peers' prices only (Lepercq 2026Q2)
+    factor = 1.0 if dollars else unit_fix([(r[5], r[4]) for r in rows if not r[3] and r[6] == "SH"])
     for r in rows:
         r[5] *= factor
         if not r[3] and r[6] == "SH" and r[4] > 0 and r[5] / r[4] > 20_000 and r[2] not in ABOVE_20K:

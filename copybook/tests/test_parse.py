@@ -186,6 +186,109 @@ class SmallDollarBooksTest(unittest.TestCase):
         self.assertFalse(priced_as_dollars([], "2026-11-14"))  # no priced share line: the size rule stands
 
 
+class DollarsAsFiledTest(unittest.TestCase):
+    """Books in dollars as filed whose cheap lines made unit_fix (or the size rule) read them as thousands: their
+    lines price at the other filers' median and sum to the cover. A filer still in $000s keeps its reading."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        fx = json.loads((Path(__file__).parent / "fixtures_units_a_2026.json").read_text())
+        cls.cons = {(q, c): px for q, prices in fx["consensus"].items() for c, px in prices.items()}
+        cls.filings = {f["name"]: f for f in fx["filings"]}
+
+    def read(self, name, cover=True):
+        from unittest import mock
+        from ingest import build
+        from ingest.edgar import FilingMeta
+        f = self.filings[name]
+        meta = FilingMeta(cik=f["cik"], accession=f["accession"], form="13F-HR", filing_date=f["filing_date"],
+                          report_date=f["report_date"], primary_document="")
+        with mock.patch.object(build, "fetch_info_table", return_value=f["info_table"]), \
+                mock.patch.object(build, "fetch_primary_doc", return_value=f["primary_doc"] if cover else None), \
+                mock.patch.dict(build.CONSENSUS, self.cons, clear=True):
+            return build.load_filing(f["cik"], meta)
+
+    def test_live_read_keeps_dollars(self):
+        # (total, one line's cusip and value): the cover page's tableValueTotal and the line as filed
+        want = {"Decagon Asset Management 2026Q3": (651_245_103, "918090101", 51_268_793),  # UTZ, read $51.3B
+                "HG Vora Capital Management 2026Q3": (41_005_253, "34988V106", 1_524_253),  # FOSL, read $1.52B
+                "Lennar 2026Q3": (32_252_140, "683712103", 32_077_493)}  # OPEN at $2.37, read $32.1B
+        for name, (total, cusip, value) in want.items():
+            q = self.read(name)
+            line = next(h for h in q["holdings"] if h["cusip"] == cusip and not h["put_call"])
+            self.assertEqual((name, q["total_value"], line["value"], q["cover_total"], q["values_in_thousands"],
+                              q["unit_fix"]), (name, total, value, total, False, 1.0))
+
+    def test_no_cover_falls_back_to_consensus(self):
+        q = self.read("WAFRA 2026Q3", cover=False)  # one line, $1.25 a share as filed = its peers'; no cover page
+        self.assertEqual((q["total_value"], q["cover_total"], q["values_in_thousands"]), (3_125_000, None, False))
+
+    def test_thousands_filer_keeps_its_reading(self):
+        q = self.read("Baupost Group 2026Q3")  # lines = cover in $000s, AMZN filed at $0.25 a share
+        amzn = next(h for h in q["holdings"] if h["cusip"] == "023135106")
+        self.assertEqual((q["total_value"], q["values_in_thousands"], amzn["value"]), (5_045_853_000, True, 932_781_000))
+        self.cons, cons = {}, self.cons  # no peer prices for the quarter (2025Q1): lines = cover decides nothing
+        try:
+            self.assertEqual(self.read("Baupost Group 2026Q3")["total_value"], 5_045_853_000)
+        finally:
+            self.cons = cons
+
+    def test_data_set_book_keeps_dollars(self):
+        from unittest import mock
+        from ingest import build, datasets
+        from ingest.parse import parse_info_table
+        f = self.filings["Lepercq De Neuflize 2026Q2"]
+        rows: dict = {}
+        for r in parse_info_table(f["info_table"]):
+            typ = "PRN" if r.shares_type == "PRN" else "SH"
+            row = rows.setdefault((r.cusip, r.put_call or "", typ), [r.issuer, r.title, r.cusip, r.put_call, 0.0, 0.0, typ])
+            row[4] += r.shares
+            row[5] += r.value
+        base = {"cik": f["cik"], "name": "Lepercq", "form": "13F-HR", "accession": f["accession"],
+                "filing_date": f["filing_date"]}
+        with mock.patch.dict(build.CONSENSUS, self.cons, clear=True):
+            b = datasets.book("2026Q2", base, [], {f["accession"]: rows}, {})
+        self.assertEqual((b["total_value"], b["unit_fix"], b["values_in_thousands"]), (157_528_431, 1.0, False))
+
+    def stored(self, name, quarter, cover):
+        """The book as stored before the rule: every line x1000, the cover scaled with it."""
+        from ingest.parse import parse_info_table
+        f = self.filings[name]
+        cols = ["cusip", "put_call", "shares", "shares_type", "value", "value_as_filed", "value_scale", "value_adjusted"]
+        rows = [[r.cusip, r.put_call, r.shares, r.shares_type or "SH", r.value * 1000, r.value, 1000.0, True]
+                for r in parse_info_table(f["info_table"])]
+        return {"ok": True, "quarter": quarter, "accession": f["accession"], "filing_date": f["filing_date"],
+                "cover_total": cover, "values_in_thousands": True, "unit_fix": 1.0, "columns": cols, "rows": rows,
+                "total_value": sum(r[4] for r in rows)}
+
+    def test_stored_x1000_books_are_rewritten_as_filed_once(self):
+        from unittest import mock
+        from ingest import build, bulk
+        lennar = self.stored("Lennar 2026Q3", "2026Q3", 32_252_140_000.0)
+        baupost = self.stored("Baupost Group 2026Q3", "2026Q3", 5_045_853_000.0)  # in $000s: x1000 is right
+        with mock.patch.dict(build.CONSENSUS, self.cons, clear=True):
+            self.assertTrue(bulk.read_x1000_in_dollars(lennar))
+            self.assertFalse(bulk.read_x1000_in_dollars(baupost))
+            new = bulk.as_filed_in_dollars(lennar)
+            self.assertEqual((new["total_value"], new["cover_total"], new["values_in_thousands"], new["unit_fix"]),
+                             (32_252_140, 32_252_140.0, False, 1.0))
+            self.assertFalse(bulk.read_x1000_in_dollars(new))  # rewritten once: not flagged again
+
+    def test_too_few_priced_lines_decide_nothing(self):
+        from unittest import mock
+        from ingest import build, bulk
+        from ingest.parse import dollars_as_filed
+        # One share line the peers price decides (WAFRA); none decides nothing, whatever the cover says.
+        self.assertTrue(dollars_as_filed([("18270D106", 3_125_000, 2_500_000)], "2026Q3", {("2026Q3", "18270D106"): 1.25},
+                                         "2026-11-10"))
+        unpriced = [("18270D106", 3_125_000, 2_500_000), ("084670108", 7_350_000, 10)]  # no consensus; BRK.A never counts
+        self.assertFalse(dollars_as_filed(unpriced, "2026Q3", {("2026Q3", "084670108"): 735_000.0}, "2026-11-10"))
+        lennar = self.stored("Lennar 2026Q3", "2026Q3", 32_252_140_000.0)
+        with mock.patch.dict(build.CONSENSUS, {}, clear=True):  # stored x1000, no line priced: stays as stored
+            self.assertFalse(bulk.read_x1000_in_dollars(lennar))
+
+
 class DryRunFormatTest(unittest.TestCase):
     def test_cache_format_is_5_unless_a_dry_run_sets_it(self):
         import os

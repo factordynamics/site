@@ -183,6 +183,20 @@ def priced_as_dollars(lines: list[tuple[str, float, float]], filing_date: str) -
     return bool(prices) and prices[len(prices) // 2] > 2_500
 
 
+def dollars_as_filed(lines: list[tuple[str, float, float]], quarter: str, cons: dict, filing_date: str) -> bool:
+    """A 2023+ book is in dollars as filed, whatever its median price, when its share lines (cusip, value as filed,
+    shares) price at the other filers' median for the quarter (consensus, median ratio within 2x). unit_fix read a
+    book of cheap lines as thousands though they priced like everyone else's: Decagon 2026Q3 ($651.2M of warrants and
+    SPACs, read $434.1B), Lennar 2026Q3 (OPEN at $2.37, $32.3M read $32.3B), Lepercq 2026Q2. Price only: a filer still
+    in $000s sums to its cover as well (Baupost 2026Q3, $5.05M = cover in $000s) and prices at 1/1000 of the peers.
+    With no line the peers price, nothing is decided here (T. Rowe Price 2025Q1, lines = cover in $000s)."""
+    if filing_date < DOLLARS_FROM:
+        return False
+    r = sorted(v / s / cons[(quarter, c)] for c, v, s in lines
+               if v > 0 and s > 0 and c not in ABOVE_20K and cons.get((quarter, c)))
+    return bool(r) and 0.5 <= r[len(r) // 2] <= 2
+
+
 def unit_fix(pairs: list[tuple[float, float]]) -> float:
     """Factor that puts values in dollars, judged by median implied price per share.
 

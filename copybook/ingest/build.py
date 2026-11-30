@@ -36,6 +36,7 @@ from ingest.parse import (
     AggregatedHolding,
     aggregate_holdings,
     looks_like_thousands,
+    dollars_as_filed,
     priced_as_dollars,
     parse_info_table,
     scale_if_thousands,
@@ -1548,10 +1549,12 @@ def load_filing(cik: str, meta) -> dict | None:
     cover_total = table_value_total(fetch_primary_doc(cik, meta.accession))
     raw_total = sum(h.value for h in holdings)
     share_rows = lambda h: not h.put_call and h.shares_type != "PRN"
-    thousands = looks_like_thousands(raw_total, cover_total) and not priced_as_dollars(
-        [(h.cusip, h.value, h.shares) for h in holdings if share_rows(h)], meta.filing_date)
+    lines = [(h.cusip, h.value, h.shares) for h in holdings if share_rows(h)]
+    dollars = dollars_as_filed(lines, quarter_label(meta.report_date), consensus(), meta.filing_date)
+    thousands = not dollars and looks_like_thousands(raw_total, cover_total) and not priced_as_dollars(
+        lines, meta.filing_date)
     scale_if_thousands(holdings, thousands)
-    factor = unit_fix([(h.value, h.shares) for h in holdings if share_rows(h)])
+    factor = 1.0 if dollars else unit_fix([(h.value, h.shares) for h in holdings if share_rows(h)])
     for h in holdings:
         h.value *= factor
         if share_rows(h) and row_overstated(h.cusip, h.value, h.shares):
