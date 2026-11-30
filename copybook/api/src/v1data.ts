@@ -884,7 +884,7 @@ function legacyMark(h: any): any {
 /** The latest quarter any holder row reports. */
 const latestPeriod = (rows: { period: string | null }[]): string | null => rows.reduce<string | null>((a, r) => (r.period && (!a || r.period > a) ? r.period : a), null);
 /** 400 for a past quarter by ticker (the holder index has each filer's latest book only). */
-const incomplete = (q: string, latest: string) => v1error('quarter_incomplete_by_ticker', 400, `${q} by ticker would list only filers whose latest 13F is ${q}. Past quarters by ticker aren't complete yet; use /v1/bulk/${q} or per-filer /v1/changes/${q}?filer=. By ticker, ${latest} is served now; past quarters open 2026Q1 from Mon Nov 30; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings.`);
+const incomplete = (q: string, latest: string) => v1error('quarter_incomplete_by_ticker', 400, `${q} by ticker would list only filers whose latest 13F is ${q}. Past quarters by ticker aren't complete yet; use /v1/bulk/${q} or per-filer /v1/changes/${q}?filer=. By ticker, ${latest} is served now; past quarters open 2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings.`);
 
 /** Shares traded in USD (tradeUsd) per quarter, over every row whose quarter it is: each a quarter's /v1/changes sum. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -925,6 +925,49 @@ function countsOf(rows: any[]) {
  * the data run), else the older single-period s/{issuer6}.json. Largest first. Curated funds' rows carry
  * their 13F's accession and EDGAR acceptance when cached; weight comes from the row, else a curated fund's total.
  */
+/**
+ * Past quarters by ticker (R2 hq/{YYYYQn}/{issuer6}.json, every 13F holder of the issuer that quarter). A quarter is
+ * served only when the operator has turned hq/ on (KV flag:hq, after ingest confirms a green run) and builds.json
+ * `stores.hq.quarters` lists it with a build from after the restatement fix (HQ_FIXED_AFTER): the earlier builds were
+ * made from filer books before 106 were corrected to their amendments (the lead, Nov 30), so they are never served.
+ * On Cloudflare's copy (no hq/ there) a served quarter answers 503 with Retry-After, never 404 or an empty list.
+ */
+export const HQ_FIXED_AFTER = '2026-11-30T05:46:00Z';
+export async function hqServed(env: Env, quarter: string): Promise<{ built_at: string; issuers: number | null } | null> {
+  if ((await env.DB.get('flag:hq').catch(() => null)) !== 'on') return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const q = ((await buildsManifest(env, true)) as any)?.stores?.hq?.quarters?.[quarter];
+  const at = q?.built_at ? noMs(String(q.built_at)) : null;
+  if (!at || at < HQ_FIXED_AFTER) return null;
+  if (isCloudflare(env)) throw new NotOnThisHost(`hq/${quarter}`);
+  return { built_at: at, issuers: q.issuers ?? null };
+}
+/** An hq/ object as JSON, gunzipped when its bytes are a gzip stream (whatever its Content-Encoding says); null if absent. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function hqJson(env: Env, key: string): Promise<{ d: any; obj: any; source: 'hq' } | null> {
+  const obj = await env.HIST.get(key);
+  if (!obj) return null;
+  let b = new Uint8Array(await new Response(obj.body).arrayBuffer());
+  if (b[0] === 0x1f && b[1] === 0x8b) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return { d: JSON.parse(new TextDecoder().decode(b)), obj, source: 'hq' };
+}
+/** A past quarter's own index (funds, classes, tickers), re-read every 10 minutes. */
+const HQ_IDX = new Map<string, { at: number; schema: number; funds: ClassList; classes: ClassList; tickers: Record<string, string> }>();
+async function hqIndex(env: Env, quarter: string): Promise<{ at: number; schema: number; funds: ClassList; classes: ClassList; tickers: Record<string, string> }> {
+  const c = HQ_IDX.get(quarter);
+  if (c && Math.abs(Date.now() - c.at) <= 600_000) return c;
+  const d = (await hqJson(env, `hq/${quarter}/index.json`))?.d;
+  const v = { at: Date.now(), schema: Number(d?.schema ?? 0), funds: d?.funds ?? {}, classes: d?.classes ?? {}, tickers: d?.tickers ?? {} };
+  HQ_IDX.set(quarter, v);
+  return v;
+}
+/** A ticker the latest holder index lacks (delisted or renamed since): that quarter's own ticker map. */
+export async function hqIssuer(env: Env, quarter: string, id: string): Promise<{ code: string; ticker: string | null; superseded_by?: string } | null> {
+  const t = id.toUpperCase().replace('-', '.');
+  const code = (await hqIndex(env, quarter)).tickers[t];
+  return code ? { code, ticker: t } : null;
+}
+
 /** Ingest's `funds` in hl/index.json: CUSIP6s whose lines are separate funds (VanEck 92189F), each fund's own CUSIP and ticker. */
 type ClassList = Record<string, { cusip: string; ticker: string | null }[]>;
 /** hl/index.json: its schema, `funds` (CUSIP6s whose lines are separate funds), `classes` (one company's share classes, schema 6). */
@@ -963,10 +1006,12 @@ export function fundRows(raw: any[], cusip?: string): any[] {
   });
 }
 
-export async function holdersOf(env: Env, code: string, timing: string[] = [], ticker: string | null = null, opts: { perClass?: boolean; cusip?: string | null } = {}): Promise<{ issuer: string; tickers: string[]; display_name: string | null; period: string | null; prev_period: string | null; counts: Record<string, unknown> | null; counts_current?: Record<string, unknown> | null; rows: HolderRow[]; pending?: (HolderRow & { reason: 'filed_newer_not_indexed' })[]; truncated: boolean; stamp?: Stamp; source: 'hl' | 's' | 'public' } | null> {
+export async function holdersOf(env: Env, code: string, timing: string[] = [], ticker: string | null = null, opts: { perClass?: boolean; cusip?: string | null; quarter?: string } = {}): Promise<{ issuer: string; tickers: string[]; display_name: string | null; period: string | null; prev_period: string | null; counts: Record<string, unknown> | null; counts_current?: Record<string, unknown> | null; rows: HolderRow[]; pending?: (HolderRow & { reason: 'filed_newer_not_indexed' })[]; truncated: boolean; stamp?: Stamp; source: 'hl' | 's' | 'public' | 'hq' } | null> {
   let t = Date.now();
   const mark = (name: string) => (timing.push(`${name};dur=${Date.now() - t}`), (t = Date.now()));
-  const read = await readHolderIndex(env, code);
+  // A past quarter (hq/): that quarter's file and its own funds and classes; no per-class books, no reissue merge.
+  const hq = opts.quarter ? await hqIndex(env, opts.quarter) : null;
+  const read = opts.quarter ? await hqJson(env, `hq/${opts.quarter}/${code}.json`) : await readHolderIndex(env, code);
   if (!read) return null;
   const { obj } = read;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -977,22 +1022,22 @@ export async function holdersOf(env: Env, code: string, timing: string[] = [], t
   if (Number(d.schema ?? 0) < 3) raw = raw.map(legacyMark);
   // A CUSIP6 of separate funds: only the asked fund's own lines, with counts of those alone (ingest's sum every fund).
   // Asked by the issuer code, or by a ticker the list lacks: no rows, never the funds' sum.
-  const funds = (await fundsOf(env))[code];
+  const funds = (hq ? hq.funds : await fundsOf(env))[code];
   if (funds?.length) {
     const fund = ticker ? funds.find((f) => f.ticker?.toUpperCase() === ticker.toUpperCase()) : undefined;
     if (!fund) return null;
     raw = fundRows(raw, fund.cusip);
     d.counts = { ...countsOf(raw), fund_cusip: fund.cusip };
     d.tickers = [fund.ticker];
-  } else if (opts.perClass && (await hlIndex(env)).schema >= 6) {
+  } else if (opts.perClass && (hq ?? (await hlIndex(env))).schema >= 6) {
     // Per-class rows (the preview pin from Nov 25, the default from Dec 2): one row per filer per 9-character CUSIP. A
     // listed class asked by ticker or CUSIP: that class's own rows, from its R2 hlc/ book (every holder, ingest's), else
     // from the hl/ rows' classes[] (ingest's parity: the same rows). Otherwise every row split by class.
-    const cls = await classesOf(env, code);
+    const cls = hq ? (hq.classes[code]?.length ? hq.classes[code] : undefined) : await classesOf(env, code);
     const asked = opts.cusip?.toUpperCase() ?? (ticker ? cls?.find((c) => c.ticker?.toUpperCase() === ticker.toUpperCase())?.cusip : undefined);
     const want = asked && cls?.some((c) => c.cusip === asked) ? asked : undefined;
     if (want) {
-      const o = await env.HIST.get(`hlc/${want}.json`);
+      const o = hq ? null : await env.HIST.get(`hlc/${want}.json`);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const book: any = o ? await new Response(o.body).json().catch(() => null) : null;
       raw = Array.isArray(book?.rows) && Array.isArray(book?.columns) ? rowsOf({ columns: book.columns, rows: book.rows }).map((r) => ({ ...r, cusip: r.cusip ?? want })) : fundRows(raw, want);
@@ -1010,7 +1055,7 @@ export async function holdersOf(env: Env, code: string, timing: string[] = [], t
   const lacking = raw.filter((r) => r.prev_shares == null || r.change === 'new').length;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pendingRaw: any[] = [];
-  if (old && lacking * 2 > raw.length && Object.keys(d.counts?.by_period ?? {}).length <= 1 && new Set(raw.map((r) => r.period ?? d.period)).size <= 1) {
+  if (!hq && old && lacking * 2 > raw.length && Object.keys(d.counts?.by_period ?? {}).length <= 1 && new Set(raw.map((r) => r.period ?? d.period)).size <= 1) {
     // The old code's holder index, else its single-quarter snapshot (s/): whichever has more rows. Ingest's runs rewrite
     // the old code's hl/ with only the lines still filed under it once they apply the link (TEVA, Nov 11 12:2x: 1 row),
     // which would leave every Q3 filer without its prior.
@@ -1069,7 +1114,8 @@ export async function holdersOf(env: Env, code: string, timing: string[] = [], t
     // current_only=true (the quant: TEVA's 626 against 617 rows were 7 filers last on 2026Q1 and 2 on 2025Q4).
     // counts follow current_only (the analyst): by default the current filers' (what holders[] lists), with holders_all
     // and not_current beside them; current_only=false, the whole index. net is one quarter's either way.
-    const cq = currentQuarters(Date.now());
+    // A past quarter's rows are all that quarter: current for it, so none are left out.
+    const cq: string[] = opts.quarter ? [opts.quarter] : currentQuarters(Date.now());
     const all = countsOf(raw);
     const not_current = raw.filter((r) => !(r.put_call || (r.kind && r.kind !== 'equity')) && r.change !== 'exited' && !!r.period && !cq.includes(r.period)).length;
     const { net: _all, ...shares } = all;
@@ -1289,7 +1335,9 @@ ROUTES.push(
       return v1error('bad_request', 400, `quarter like 2026Q2; type: ${FILER_TYPES.join(', ')} (comma-separated); cohort: all or curated; current_only: true or false; limit 1-1000; offset from 0.`);
     }
     const t0 = Date.now();
-    const is = await issuerCode(env, decodeURIComponent(id));
+    // A past quarter served from hq/ (hqServed): its ticker map too, for a name the latest index no longer lists.
+    const hqOn = quarter ? await hqServed(env, quarter) : null;
+    const is = (await issuerCode(env, decodeURIComponent(id))) ?? (hqOn && quarter ? await hqIssuer(env, quarter, decodeURIComponent(id)) : null);
     if (!is) return v1error('not_found', 404, 'No such ticker or CUSIP among 13F holdings.');
     const timing = [`issuer;dur=${Date.now() - t0}`];
     // Per class unless ?group=issuer (one summed row per filer per issuer, as pinned clients get it).
@@ -1298,12 +1346,17 @@ ROUTES.push(
     const cls = perClass ? await classesOf(env, is.code) : undefined;
     // A class CUSIP the issuer index lacks: 404 naming the issuer's classes, never another class's rows.
     if (cls && asked && !cls.some((c) => c.cusip === asked)) return v1json({ error: { code: 'not_found', message: `${asked} is not one of ${is.code}'s share classes in the holder index.`, did_you_mean: cls } }, 404);
-    const h = await holdersOf(env, is.code, timing, is.ticker, { perClass, cusip: asked });
-    if (!h) return v1error('not_found', 404, `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
-    const latestQ = latestPeriod(h.rows);
-    if (quarter && latestQ && quarter !== latestQ) return incomplete(quarter, latestQ);
-    // Each filer's latest full book: periods differ by filer (a fund that filed its Q3 13F shows Q3).
-    const rows = h.rows.filter((r) => keep(r) && (!quarter || r.period === quarter));
+    let h = await holdersOf(env, is.code, timing, is.ticker, { perClass, cusip: asked });
+    const latestQ = h ? latestPeriod(h.rows) : null;
+    const past = !!quarter && (latestQ ? quarter !== latestQ : !h);
+    if (past && hqOn) h = await holdersOf(env, is.code, timing, is.ticker, { perClass, cusip: asked, quarter: quarter! });
+    if (!h) return v1error('not_found', 404, past && hqOn ? `No 13F filer reports holding ${is.ticker ?? is.code} in ${quarter}.` : `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
+    if (past && !hqOn && latestQ) return incomplete(quarter!, latestQ);
+    const hqBuild = past && hqOn ? { hq_build: { quarter, built_at: hqOn.built_at } } : {};
+    // Each filer's latest full book: periods differ by filer (a fund that filed its Q3 13F shows Q3). A past quarter
+    // (hq/): every filer's book for it, so current_only doesn't apply.
+    const keepQ = hqBuild.hq_build ? (() => { const q2 = new URLSearchParams(p.toString()); q2.set('current_only', 'false'); return holderFilter(q2)!; })() : keep;
+    const rows = h.rows.filter((r) => keepQ(r) && (!quarter || r.period === quarter));
     const sp = splitHolders(rows, p.get('include_options') === 'true');
     // ?quarter= picks the quarter counts.net covers (default: the latest any filer reports).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1311,7 +1364,7 @@ ROUTES.push(
     if (quarter && nbp) h.counts = { ...h.counts, net: nbp[quarter] ?? 0, net_quarter: quarter };
     if ((p.get('current_only') ?? 'true') === 'true' && h.counts_current) h.counts = { ...h.counts, ...h.counts_current };
     const data = { issuer: h.issuer, ...(is.superseded_by ? { superseded_by: is.superseded_by } : {}), ticker: is.ticker ?? h.tickers[0] ?? null, tickers: h.tickers, display_name: h.display_name, cohort: p.get('cohort') ?? 'all', type: p.get('type') ?? null, counts: h.counts && h.pending?.length ? { ...h.counts, pending: h.pending.length } : h.counts, truncated: h.truncated, holders: sp.holders.slice(offset, offset + limit).map(classShape), options: sp.options.map(classShape), exited: sp.exited.map(classShape), ...(h.pending?.length ? { pending: h.pending.filter((r) => keep(r)).map(classShape) } : {}) };
-    return served(env, [{ store: 'hl', stamp: h.stamp }], { ...(h.stamp ?? {}), data, count: sp.count, filers: sp.filers, options_count: sp.options_count, exited_count: sp.exited_count, next_offset: offset + limit < sp.count ? offset + limit : null }, { 'server-timing': timing.join(', ') });
+    return served(env, hqBuild.hq_build ? [] : [{ store: 'hl', stamp: h.stamp }], { ...(hqBuild.hq_build ? {} : (h.stamp ?? {})), ...hqBuild, data, count: sp.count, filers: sp.filers, options_count: sp.options_count, exited_count: sp.exited_count, next_offset: offset + limit < sp.count ? offset + limit : null }, { 'server-timing': timing.join(', ') });
   }],
   ['GET', /^\/v1\/bulk$/, async ({ env }) => {
     // Persistent per-quarter exports of every filer's book, uploaded by the data run. Every field comes from the stored
@@ -1513,6 +1566,7 @@ ROUTES.push(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let rows: any[];
     let source: string;
+    let hqBuilt: { quarter: string; built_at: string } | null = null;
     let stamp: Stamp | undefined;
     const filer = p.get('filer');
     const stock = p.get('ticker') ?? p.get('cusip');
@@ -1530,18 +1584,23 @@ ROUTES.push(
       source = 'filer';
     } else if (stock) {
       // One stock: every 13F holder's change in it, from the holder index (each filer's latest book in that quarter).
-      const is = await issuerCode(env, stock);
+      const hqOn = await hqServed(env, quarter);
+      const is = (await issuerCode(env, stock)) ?? (hqOn ? await hqIssuer(env, quarter, stock) : null);
       if (!is) return v1error('not_found', 404, 'No such ticker or CUSIP among 13F holdings.');
       const perClass = perClassServed(req.headers.get('copybook-schema-version')) && p.get('group') !== 'issuer';
       const asked = /^[0-9A-Z]{8}[0-9]$/i.test(stock) ? stock.toUpperCase() : null;
       const cls = perClass ? await classesOf(env, is.code) : undefined;
       if (cls && asked && !cls.some((c) => c.cusip === asked)) return v1json({ error: { code: 'not_found', message: `${asked} is not one of ${is.code}'s share classes in the holder index.`, did_you_mean: cls } }, 404);
-      const h = await holdersOf(env, is.code, [], is.ticker, { perClass, cusip: asked });
-      if (!h) return v1error('not_found', 404, `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
-      // The holder index has each filer's latest book only: a past quarter by ticker would be a survivor subset.
-      const latestQ = latestPeriod(h.rows);
-      if (latestQ && quarter !== latestQ) return incomplete(quarter, latestQ);
-      stamp = h.stamp;
+      let h = await holdersOf(env, is.code, [], is.ticker, { perClass, cusip: asked });
+      // The holder index has each filer's latest book only: a past quarter by ticker is served from hq/ once that
+      // quarter is (hqServed), else refused, never a survivor subset.
+      const latestQ = h ? latestPeriod(h.rows) : null;
+      const past = latestQ ? quarter !== latestQ : !h;
+      if (past && hqOn) h = await holdersOf(env, is.code, [], is.ticker, { perClass, cusip: asked, quarter });
+      if (!h) return v1error('not_found', 404, past && hqOn ? `No 13F filer reports holding ${is.ticker ?? is.code} in ${quarter}.` : `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
+      if (past && !hqOn && latestQ) return incomplete(quarter, latestQ);
+      if (past && hqOn) hqBuilt = { quarter, built_at: hqOn.built_at };
+      stamp = hqBuilt ? undefined : h.stamp;
       // Sized like the per-filer path: a trade at this filing's own value per share, never the value difference (a
       // price move is no trade: AAPL's +$14.87B row was +$3.58B of shares).
       rows = h.rows.filter((r) => r.period === quarter).map((r) => ({ ...classFields(r), filer: { cik: r.filer.cik, slug: r.filer.slug, name: r.filer.name, curated: r.filer.curated, type: r.filer.type }, cusip: r.cusip ?? null, prev_cusip: r.prev_cusip ?? null, ticker: is.ticker ?? h.tickers[0] ?? null, issuer: r.issuer ?? h.display_name, put_call: r.put_call, shares: r.shares, prev_shares: r.prev_shares, share_change: r.share_change, value_usd: r.value_usd, value_delta_usd: r.value_delta_usd, value_delta_basis: r.value_delta_basis ?? null, ...(r.shares_basis ? { shares_basis: r.shares_basis } : {}), trade_usd_implied: r.trade_usd_implied, ...(r.unreliable ? { unreliable: r.unreliable, ...(r.unreliable_reason ? { unreliable_reason: r.unreliable_reason } : {}), value_change_usd: r.value_change_usd ?? null } : {}), change: r.change, accession: r.accession, original_accession: r.original_accession, accepted_at: r.accepted_at }));
@@ -1564,6 +1623,6 @@ ROUTES.push(
       .filter((r) => cohort === 'all' || (curatedCiks ? curatedCiks.has(r.filer.cik) : r.filer.type === cohort))
       .sort((a, b) => Math.abs(b.value_delta_usd ?? 0) - Math.abs(a.value_delta_usd ?? 0));
     const store = source === 'filer' ? 'filer_view' : source === 'stock' ? 'hl' : 'changes';
-    return served(env, [{ store, stamp, quarter }], { ...(stamp ?? {}), data: out.slice(offset, offset + limit).map(classShape), quarter, count: out.length, next_offset: offset + limit < out.length ? offset + limit : null });
+    return served(env, hqBuilt ? [] : [{ store, stamp, quarter }], { ...(stamp ?? {}), ...(hqBuilt ? { hq_build: hqBuilt } : {}), data: out.slice(offset, offset + limit).map(classShape), quarter, count: out.length, next_offset: offset + limit < out.length ? offset + limit : null });
   }],
 );

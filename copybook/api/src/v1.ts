@@ -218,6 +218,7 @@ export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_
       'Rate limits are per account (Pro: 60 a minute and 20,000 a day across all its API keys; Fund: the same per seat, the owner being one seat), not per key; a 429 says which (`scope`: account or seat) with `retry_after_seconds`. A bulk file download isn\'t metered, only the listing. Limits were briefly per key (each of up to 10 keys had its own); no member was affected.',
       'Nov 19, 2026: date moved. Full past-quarter coverage by ticker is now due Mon Nov 30, 2026 (was Nov 23). Until a past quarter is covered, by-ticker requests for it keep answering 400 quarter_incomplete_by_ticker; quarters open one at a time as their builds complete.',
       'Nov 22, 2026: coverage by quarter, replacing "full coverage by Nov 30": 2026Q1 from Mon Nov 30; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings. Each quarter opens on its own once its build is complete; until then by-ticker requests for it answer 400 quarter_incomplete_by_ticker.',
+      'Nov 30, 2026: Past quarters by ticker move from Mon Nov 30 to Tue Dec 1: we corrected 106 filer books to their later amended filings and are rebuilding past quarters from them. 2025Q4 and 2025Q1 stay early December; 2026Q2 once SEC publishes its late filings. A past quarter answers 400 quarter_incomplete_by_ticker until it is served; once served, its responses carry `hq_build` {quarter, built_at}.',
     ],
   },
   {
@@ -521,7 +522,7 @@ export const ERRORS = {
   server_error: 'Something went wrong on our side.',
   data_rebuilding: 'The stores this response reads are mid-rebuild (mixed builds); retry after the Retry-After seconds rather than read stale rows.',
   busy: 'The API is busy; retry after the Retry-After seconds.',
-  quarter_incomplete_by_ticker: "Past quarters by ticker aren't complete yet; use /v1/bulk/{quarter} or per-filer /v1/changes. Coverage by quarter: 2026Q1 from Mon Nov 30; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings.",
+  quarter_incomplete_by_ticker: "Past quarters by ticker aren't complete yet; use /v1/bulk/{quarter} or per-filer /v1/changes. Coverage by quarter: 2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings.",
 } as const;
 export type ErrorCode = keyof typeof ERRORS;
 

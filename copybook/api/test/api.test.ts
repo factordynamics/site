@@ -5672,8 +5672,40 @@ describe('copybook api', () => {
     // FMR, which has since filed Q3): refused until the per-quarter index ships, on /changes and holders alike.
     for (const path of ['/v1/changes/2026Q2?ticker=NVDA', '/v1/stocks/NVDA/holders?quarter=2026Q2']) {
       const past = await v1(path);
-      expect([past.status, past.body.error.code, /\/v1\/bulk\/2026Q2/.test(past.body.error.message), /2026Q1 from Mon Nov 30; 2025Q4 and 2025Q1 in early December/.test(past.body.error.message)]).toEqual([400, 'quarter_incomplete_by_ticker', true, true]);
+      expect([past.status, past.body.error.code, /\/v1\/bulk\/2026Q2/.test(past.body.error.message), /2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December/.test(past.body.error.message)]).toEqual([400, 'quarter_incomplete_by_ticker', true, true]);
     }
+    // Past quarters by ticker from hq/ (the lead, Nov 30): served only once the operator turns flag:hq on AND builds.json
+    // lists the quarter with a build after the restatement fix; never the pre-fix build. Objects may be gzipped.
+    // Their own meter, so these reads don't use up the test's minute (it is near 60); restored after.
+    const meterWas = env.METER;
+    env.METER = memMeters(() => Date.now());
+    const gzip = async (x: unknown) => new Uint8Array(await new Response(new Blob([JSON.stringify(x)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+    const hqCols = ['cik', 'name', 'slug', 'type', 'curated', 'period', 'shares', 'prev_shares', 'value', 'prev_value', 'change', 'value_delta'];
+    hist.m.set('hq/2026Q2/index.json', await gzip({ quarter: '2026Q2', format: '1', schema: 6, complete: true, issuers: 1, tickers: { NVDA: '67066G' }, funds: {}, classes: {} }));
+    hist.m.set('hq/2026Q2/67066G.json', new TextEncoder().encode(JSON.stringify({ issuer: '67066G', tickers: ['NVDA'], counts: { holders: 2, net: -500, net_quarter: '2026Q2', net_by_period: { '2026Q2': -500 }, by_period: { '2026Q2': 2 } }, columns: hqCols, rows_total: 3, rows: [
+      ['0000000501', 'Old Fund A', null, 'hedge_fund', false, '2026Q2', 100, 50, 10000, 4000, 'added', 5000],
+      ['0000000502', 'Old Fund B', null, 'pension', false, '2026Q2', 10, 120, 1000, 9000, 'trimmed', -5500],
+      ['0000000503', 'Old Fund C', null, 'bank', false, '2026Q2', 0, 30, 0, 2000, 'exited', null],
+    ] })));
+    const pastQ = async () => { const r = await v1('/v1/stocks/NVDA/holders?quarter=2026Q2'); return [r.status, r.body.error?.code ?? null, r.body.data?.holders?.map((x: { filer: { cik: string } }) => x.filer.cik) ?? null, r.body.hq_build ?? null]; };
+    const setHq = (built_at: string) => hist.put('meta/builds.json', JSON.stringify({ quarters: ['2026Q3'], stores: { hq: { quarters: { '2026Q2': { built_at, issuers: 1 } } } } }));
+    await setHq('2026-12-01T06:00:00Z');
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // flag off
+    await env.DB.put('flag:hq', 'on');
+    await setHq('2026-11-25T02:07:13Z');
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // the pre-fix build: never served
+    await setHq('2026-12-01T06:00:00Z');
+    expect(await pastQ()).toEqual([200, null, ['0000000501', '0000000502'], { quarter: '2026Q2', built_at: '2026-12-01T06:00:00Z' }]);
+    const pch = (await v1('/v1/changes/2026Q2?ticker=NVDA')).body;
+    expect([pch.hq_build?.built_at, pch.data.map((r: { filer: { cik: string }; change: string }) => [r.filer.cik, r.change]).sort()]).toEqual(['2026-12-01T06:00:00Z', [['0000000501', 'added'], ['0000000502', 'trimmed'], ['0000000503', 'exited']]]);
+    // Cloudflare's copy has no hq/: a served quarter is unavailable there (503 Retry-After via NotOnThisHost), never 404 or empty.
+    const { hqServed, NotOnThisHost: NotHere } = await import('../src/v1data');
+    await expect(hqServed({ ...env, MOVED_TO: 'https://gene.test/copybook/' } as Env, '2026Q2')).rejects.toBeInstanceOf(NotHere);
+    expect(await hqServed({ ...env, MOVED_TO: 'https://gene.test/copybook/' } as Env, '2025Q1')).toBeNull(); // not listed: the 400 stands
+    await env.DB.delete('flag:hq');
+    hist.m.delete('meta/builds.json');
+    for (const k of ['hq/2026Q2/index.json', 'hq/2026Q2/67066G.json']) hist.m.delete(k);
+    env.METER = meterWas;
     expect((await v1('/v1/changes/2026Q2?filer=0001387322')).status).not.toBe(400);
 
     // Bulk exports: listed, then streamed as uploaded.
