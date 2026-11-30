@@ -93,7 +93,22 @@ export const EVENTS: { kind: 'planned' | 'incident'; started_at: string; ended_a
   { kind: 'incident', started_at: '2026-11-11T15:06:00Z', ended_at: '2026-11-11T15:26:00Z', title: 'The /methodology/ page was blank', note: 'For 20 minutes the public /methodology/ page loaded blank. Cause: a row in its stock-splits table taken from an issuer\'s own filing had no price ratio or holder count, and the page failed to render on the missing value. Every other page, the API and alerts were unaffected. Fix: missing values show as a dash, each section and page now sits behind an error boundary so one bad row can\'t blank a page, and the deploy check loads /methodology/, /api/, /flow/ and /weekly/ directly.', fix: '9a098b6' },
 ];
 
-/** The restart log as shown: a planned window's rows as its one row, newest first. */
+/**
+ * Deploys from 6fc951c to b9a4497 booted with api_up_since 1970 (BOOT read workerd's clock at module load, fixed in
+ * 31706f5), so the probe saw no boot change and logged none. Times are gene's deployer log (deploy end; the boot
+ * follows within about 15 s). The deployer saw no gap.
+ */
+const MISSED_DEPLOYS: [string, string, string][] = [
+  ['2026-11-24T02:24:02Z', '6fc951c16762', '4579c96d2579'],
+  ['2026-11-24T03:26:12Z', '5d14c4519e3a', '6fc951c16762'],
+  ['2026-11-25T00:48:12Z', 'c2bdba9ce0ad', '5d14c4519e3a'],
+  ['2026-11-25T01:48:32Z', 'fac670caf588', 'c2bdba9ce0ad'],
+  ['2026-11-25T04:36:42Z', 'ece56d9c2640', 'fac670caf588'],
+  ['2026-11-30T08:26:30Z', 'b9a449759281', 'ece56d9c2640'],
+];
+const EPOCH = '1970-01-01T00:00:00Z';
+
+/** The restart log as shown: a planned window's rows as its one row, the missed deploys added, newest first. */
 const shownRestarts = (rows: Restart[]): Restart[] => {
   const out: Restart[] = [];
   for (const r of rows) {
@@ -101,7 +116,16 @@ const shownRestarts = (rows: Restart[]): Restart[] => {
     if (!p) out.push(r);
     else if (!out.includes(p.row)) out.push(p.row);
   }
-  return out.sort((a, b) => b.at.localeCompare(a.at));
+  if (rows.some((r) => r.build === '31706f54d911')) {
+    let prev = '2026-11-22T18:36:26Z';
+    for (const [at, build, prev_build] of MISSED_DEPLOYS) {
+      if (!out.some((r) => r.build === build)) out.push({ at, prev_up_since: prev, down_seconds: 0, kind: 'deploy', build, prev_build, note: 'Logged from the deployer: boot time is the deploy end' });
+      prev = at;
+    }
+  }
+  out.sort((a, b) => b.at.localeCompare(a.at));
+  // The first boot after the fix recorded the 1970 time as its previous boot: show the restart before it instead.
+  return out.map((r, i) => (r.prev_up_since === EPOCH && out[i + 1] ? { ...r, prev_up_since: out[i + 1].at } : r));
 };
 const hourKey = (t: number) => new Date(t).toISOString().slice(0, 13);
 
