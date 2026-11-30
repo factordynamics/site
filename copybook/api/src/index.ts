@@ -1,5 +1,6 @@
 import { type Alert13F, type AlertEvent, deliverTo, etDay, MOVES_FIX_AT, recentFeed, resolveFollowedFilers, runScheduled } from './alerts';
 import { fetchHistory, historyCsv, holdersCsv, shard, SHARD_KEY, SLUG } from './data';
+import { bootAt } from './failover';
 import { filers as curatedFilers, filerBook, filingMeta, NotOnThisHost, resolveAny, rowsOf } from './v1data';
 import { verifyGithubOidc } from './oidc';
 import { type ChannelDelivery, channelScope, channelsView, failView, clearSeatDuplicates, getChannels, getFailures, rotateFeed, seedFeed, serveFeed, testChannels, updateChannels } from './channels';
@@ -522,6 +523,7 @@ async function csvResponse(env: Env, slug: string, h: Record<string, string>, da
 }
 
 export async function handleRequest(req: Request, env: Env): Promise<Response> {
+  bootAt();
   await loadPlanNames(env);
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';

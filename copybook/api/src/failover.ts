@@ -15,8 +15,12 @@
  */
 import type { Env, KV, R2 } from './env';
 
-/** When this process started: gene's uptime on /health. */
-export const BOOT = Date.now();
+/**
+ * When this process started: gene's uptime on /health. Stamped by the first request or cron run (bootAt), never at
+ * module load: workerd's clock reads 0 while a script's top level runs, and this module is loaded statically.
+ */
+let boot = 0;
+export const bootAt = (): number => (boot ||= Date.now());
 
 /** The R2 bucket HIST binds on Cloudflare (wrangler.toml), reached over Cloudflare's API from gene. */
 const BUCKET = 'copybook-history';
@@ -533,5 +537,5 @@ export async function pollerStatus(env: Env, now: number) {
   // Each poller's build (commit, 12 characters): this host's own, the other's from its heartbeat (null when unknown).
   const mine = env.BUILD_SHA?.slice(0, 12) ?? null;
   const poller_builds = isCloudflare(env) ? { cloudflare: mine, server: null } : { cloudflare: await env.DB.get('host:cf-build'), server: mine };
-  return { poller_host: p?.host ?? null, poller_last_run: p?.last_run_at ?? null, poller_age_s: last ? Math.max(0, Math.round((now - last) / 1000)) : null, poller_builds, api_host: host(env), api_up_since: iso(BOOT), api_uptime_s: Math.round((now - BOOT) / 1000) };
+  return { poller_host: p?.host ?? null, poller_last_run: p?.last_run_at ?? null, poller_age_s: last ? Math.max(0, Math.round((now - last) / 1000)) : null, poller_builds, api_host: host(env), api_up_since: iso(bootAt()), api_uptime_s: Math.round((now - bootAt()) / 1000) };
 }
