@@ -111,7 +111,8 @@ const EPOCH = '1970-01-01T00:00:00Z';
 /** The restart log as shown: a planned window's rows as its one row, the missed deploys added, newest first. */
 const shownRestarts = (rows: Restart[]): Restart[] => {
   const out: Restart[] = [];
-  for (const r of rows) {
+  // 6fc951c's boot was logged at 1970 (the boot time it reported): MISSED_DEPLOYS has it.
+  for (const r of rows.filter((r) => r.at !== EPOCH)) {
     const p = PLANNED.find((x) => r.at >= x.from && r.at < x.to);
     if (!p) out.push(r);
     else if (!out.includes(p.row)) out.push(p.row);
