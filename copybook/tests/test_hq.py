@@ -122,6 +122,23 @@ class PastQuarters(unittest.TestCase):
         self.assertNotEqual(sig("2026Q1"), before[0])  # its prior's books changed: re-sent
         self.assertEqual(sig("2026Q2"), before[1])
 
+    def test_a_book_restated_after_its_quarter_completed_changes_the_sig(self):
+        # Nov 30: the late-amendment re-read replaced 106 fb/ books without touching .complete; hq/ wasn't re-sent.
+        self.hl_now()
+        moves.write_quarters({}, {}, {}, "2026Q3")
+        sig = lambda q: json.loads((self.data / "hq" / q / "index.json").read_text())["sig"]
+        before = (sig("2026Q1"), sig("2026Q2"))
+        self.hl_now()
+        moves.write_quarters({}, {}, {}, "2026Q3")
+        self.assertEqual((sig("2026Q1"), sig("2026Q2")), before)  # nothing changed: nothing re-sent
+        p = next((self.data / "fb" / "2026Q1").glob("*.json"))
+        b = json.loads(p.read_text())
+        p.write_text(json.dumps(b | {"accession": "0000000009-26-000099", "total_value": (b.get("total_value") or 0) + 1}))
+        self.hl_now()
+        moves.write_quarters({}, {}, {}, "2026Q3")
+        self.assertNotEqual(sig("2026Q1"), before[0])  # its own book was restated
+        self.assertNotEqual(sig("2026Q2"), before[1])  # its prior quarter's book was restated
+
     def test_nothing_is_written_when_the_newest_quarter_differs_from_hl(self):
         self.hl_now()
         path = self.data / "hlf" / "037833.json"

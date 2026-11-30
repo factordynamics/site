@@ -1006,6 +1006,19 @@ QUARTER_INDEX: dict[str, dict] = {}  # tickers, funds and classes of the quarter
 HQ_COMPARE = ("shares", "prev_shares", "value", "prev_value", "change", "value_delta")
 
 
+def books_digest(q: str) -> str:
+    """Which filing each fb/{q} book is (accession, amendments, total): changes when a book is replaced or added to."""
+    import hashlib
+    h = hashlib.sha1()
+    for p in sorted((DATA / "fb" / q).glob("*.json")):
+        try:
+            b = json.loads(p.read_text())
+        except ValueError:
+            continue
+        h.update(f"{p.name}|{b.get('accession')}|{','.join(b.get('amendments') or [])}|{b.get('total_value')}\n".encode())
+    return h.hexdigest()
+
+
 def quarter_holders(q: str, types: dict, curated: dict, filers: dict, dest: Path, prior: dict) -> int:
     """One quarter's holder index (write_holders' rows, counts and gates) from every filer's fb/{q} book against its
     fb/ book of the quarter before (or prior, the SEC data set's, for the oldest stored quarter). Returns the issuers
@@ -1126,7 +1139,10 @@ def write_quarters(types: dict, curated: dict, filers: dict, newest: str | None)
             "note": "ticker -> issuer code for this quarter; one file per issuer with every 13F holder of the quarter",
             "quarter": q, "format": HQ_FORMAT, "schema": HL_SCHEMA, "complete": True, "issuers": got,
             # the prior quarter's books are this quarter's changes: a re-seed of it re-sends this one too (Nov 22)
-            "sig": hashlib.sha1(f"{HQ_FORMAT}|{HL_SCHEMA}|{done}|{before}".encode()).hexdigest()[:12],
+            # and so does any book of either quarter that a late amendment re-read (restatement fix, Nov 30): the
+            # .complete markers alone missed those, so hq/ kept the pre-fix holders in R2
+            "sig": hashlib.sha1(f"{HQ_FORMAT}|{HL_SCHEMA}|{done}|{before}|{books_digest(q)}|{books_digest(prev_quarter(q))}"
+                                .encode()).hexdigest()[:12],
             **QUARTER_INDEX})
         out[q] = got
     for p in HQ.glob("*Q?"):
