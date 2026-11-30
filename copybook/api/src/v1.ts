@@ -40,6 +40,16 @@ export function perClassNotice(pinned: boolean, base: string, now = Date.now()):
 /** Changes to /v1, newest first. Served at /v1/changelog and summarised in the spec. */
 export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_version: string; breaking: boolean; status: 'shipped' | 'announced'; changes: string[] }[] = [
   {
+    id: '2026-11-30-past-quarters-date',
+    date: '2026-11-30',
+    schema_version: SCHEMA_VERSION,
+    breaking: false,
+    status: 'announced',
+    changes: [
+      'Past quarters by ticker move from Mon Nov 30 to Tue Dec 1: we corrected 106 filer books to their later amended filings and are rebuilding past quarters from them. 2025Q4 and 2025Q1 stay early December; 2026Q2 once SEC publishes its late filings. A past quarter answers 400 quarter_incomplete_by_ticker until it is served; once served, its responses carry `hq_build` {quarter, built_at}.',
+    ],
+  },
+  {
     id: '2026-11-25-plan-names',
     date: '2026-11-25',
     schema_version: SCHEMA_VERSION,
@@ -218,7 +228,7 @@ export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_
       'Rate limits are per account (Pro: 60 a minute and 20,000 a day across all its API keys; Fund: the same per seat, the owner being one seat), not per key; a 429 says which (`scope`: account or seat) with `retry_after_seconds`. A bulk file download isn\'t metered, only the listing. Limits were briefly per key (each of up to 10 keys had its own); no member was affected.',
       'Nov 19, 2026: date moved. Full past-quarter coverage by ticker is now due Mon Nov 30, 2026 (was Nov 23). Until a past quarter is covered, by-ticker requests for it keep answering 400 quarter_incomplete_by_ticker; quarters open one at a time as their builds complete.',
       'Nov 22, 2026: coverage by quarter, replacing "full coverage by Nov 30": 2026Q1 from Mon Nov 30; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings. Each quarter opens on its own once its build is complete; until then by-ticker requests for it answer 400 quarter_incomplete_by_ticker.',
-      'Nov 30, 2026: Past quarters by ticker move from Mon Nov 30 to Tue Dec 1: we corrected 106 filer books to their later amended filings and are rebuilding past quarters from them. 2025Q4 and 2025Q1 stay early December; 2026Q2 once SEC publishes its late filings. A past quarter answers 400 quarter_incomplete_by_ticker until it is served; once served, its responses carry `hq_build` {quarter, built_at}.',
+      'Nov 30, 2026: the date moved to Tue Dec 1; see 2026-11-30-past-quarters-date.',
     ],
   },
   {
