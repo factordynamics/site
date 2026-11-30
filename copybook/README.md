@@ -60,6 +60,10 @@ deploy of the data.
   `books=h` (cached curated books). A refetch dry run must build and gate every filer's books, not only curated pages. On Nov 29,
   options-benchmark was approved on a curated-only check that predicted 27 held lines would change; its first
   full run changed 73 and reclassified 3 all-filer books that the check never read.
+- A data fix's gate checks every output its books feed, not only fb/: hl/, hlc/, hq/ and what reaches R2, including
+  hq/ uploads and meta/builds.json `stores`. On Nov 30 the restatement fix corrected 106 fb/ books and its first
+  full run was green, but hq/ 2025Q1, 2025Q4 and 2026Q1 were rebuilt without being resent: their index sig followed
+  only the fb/ .complete markers, so R2 kept the pre-fix holders and builds.json kept the old build times.
 
 ## Public data (`data/`)
 
