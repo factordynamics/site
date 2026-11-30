@@ -73,8 +73,13 @@ export const AFTER_HOURS_LABEL = 'filed after hours; EDGAR publishes it the next
  * listing is its acceptance. EDGAR is closed on federal holidays (Davis's 13F, Tue Nov 10 18:48 ET, listed Thu Nov 12
  * after Veterans Day), so they are skipped too.
  */
+// Built once: a new Intl.DateTimeFormat per call cost ~50 µs, and /speed/'s latency report calls this ~10 times per alert
+// every minute (about 600 ms of CPU per Cloudflare cron run from Nov 20, which Cloudflare's free-plan limit killed).
+let etParts: Intl.DateTimeFormat | null = null;
+let etHour: Intl.DateTimeFormat | null = null;
 export function edgarListedAt(acceptedMs: number): number | null {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date(acceptedMs)).map((p) => [p.type, p.value]));
+  etParts ??= new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' });
+  const parts = Object.fromEntries(etParts.formatToParts(new Date(acceptedMs)).map((p) => [p.type, p.value]));
   const mins = Number(parts.hour) * 60 + Number(parts.minute);
   const weekend = parts.weekday === 'Sat' || parts.weekday === 'Sun';
   if (!weekend && mins >= 6 * 60 && mins < 17 * 60 + 30) return null;
@@ -86,7 +91,8 @@ export function edgarListedAt(acceptedMs: number): number | null {
   // 06:00 in New York on that day: try EST then EDT, keeping the one that reads 06:00 there.
   for (const off of [5, 4]) {
     const t = day + (6 + off) * 3600_000;
-    const h = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date(t));
+    etHour ??= new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' });
+    const h = etHour.format(new Date(t));
     if (Number(h) === 6) return t;
   }
   return day + 11 * 3600_000;
