@@ -40,6 +40,17 @@ export function perClassNotice(pinned: boolean, base: string, now = Date.now()):
 /** Changes to /v1, newest first. Served at /v1/changelog and summarised in the spec. */
 export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_version: string; breaking: boolean; status: 'shipped' | 'announced'; changes: string[] }[] = [
   {
+    id: '2026-12-01-2026q1-paused',
+    date: '2026-12-01',
+    shipped_at: '2026-12-01T15:05:00Z',
+    schema_version: SCHEMA_VERSION,
+    breaking: false,
+    status: 'shipped',
+    changes: [
+      'Paused for a data correction from 15:05 UTC Dec 1: 2026Q1 by ticker (GET /v1/stocks/{stock}/holders?quarter=2026Q1 and /v1/changes/2026Q1?ticker=) answers 400 quarter_incomplete_by_ticker again, as 2025Q4 and 2025Q1 do since 14:18 UTC. Some holder rows carried a dollar value about 1,000x the filing (about 70 rows), from the same units reading. They come back once rebuilt, with a new `hq_build.sig`. The latest quarter by ticker is unaffected. Until then use /v1/bulk/2026Q1 or per-filer /v1/changes/2026Q1?filer=.',
+    ],
+  },
+  {
     id: '2026-12-01-2025-quarters-paused',
     date: '2026-12-01',
     shipped_at: '2026-12-01T14:18:00Z',
@@ -557,7 +568,7 @@ export const ERRORS = {
   server_error: 'Something went wrong on our side.',
   data_rebuilding: 'The stores this response reads are mid-rebuild (mixed builds); retry after the Retry-After seconds rather than read stale rows.',
   busy: 'The API is busy; retry after the Retry-After seconds.',
-  quarter_incomplete_by_ticker: "This quarter isn't served by ticker; use /v1/bulk/{quarter} or per-filer /v1/changes. Served by ticker: the latest quarter and 2026Q1; 2025Q4 and 2025Q1 are paused for a data correction; 2026Q2 once SEC publishes its late filings.",
+  quarter_incomplete_by_ticker: "This quarter isn't served by ticker; use /v1/bulk/{quarter} or per-filer /v1/changes. Served by ticker: the latest quarter; 2026Q1, 2025Q4 and 2025Q1 are paused for a data correction; 2026Q2 once SEC publishes its late filings.",
 } as const;
 export type ErrorCode = keyof typeof ERRORS;
 
