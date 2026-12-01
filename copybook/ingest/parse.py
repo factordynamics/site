@@ -197,6 +197,14 @@ def dollars_as_filed(lines: list[tuple[str, float, float]], quarter: str, cons: 
     return bool(r) and 0.5 <= r[len(r) // 2] <= 2
 
 
+def thousands_as_filed(lines: list[tuple[str, float, float]], quarter: str, cons: dict) -> bool:
+    """The book's share lines (cusip, value as filed, shares) price at about 1/1000 of the other filers' median for the
+    quarter (median ratio 0.0005-0.002): filed in $000s. With no line the peers price, nothing is decided (False)."""
+    r = sorted(v / s / cons[(quarter, c)] for c, v, s in lines
+               if v > 0 and s > 0 and c not in ABOVE_20K and cons.get((quarter, c)))
+    return bool(r) and 0.0005 <= r[len(r) // 2] <= 0.002
+
+
 def unit_fix(pairs: list[tuple[float, float]]) -> float:
     """Factor that puts values in dollars, judged by median implied price per share.
 

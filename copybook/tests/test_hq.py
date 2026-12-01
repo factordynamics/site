@@ -249,6 +249,15 @@ class SingleLineInDollarBook(unittest.TestCase):
         self.assertEqual(cost["value_rescale"], "rejected")
         self.assertEqual(sum(1 for h in b["holdings"] if h.get("price_outlier")), 1)
 
+    def test_undecided_book_holds_the_line(self):
+        # Diamant 2026Q1: most lines filed with shares = value ($1 a share), so its prices decide neither dollars nor
+        # $000s; a line at 1/1000 of the peers is held at its filed value, not x1000.
+        b = moves.book(self.rec([(self.COST, 6_726_899, 6_726_899), (self.CAT, 3_140_603, 3_140_603),
+                                 (self.LLY, 1_070_612, 1_070_612), (self.KO, 10_000, 700_000)], 1))
+        for h in b["holdings"]:
+            self.assertLessEqual(h["value"], 6_726_899, h["cusip"])
+        self.assertEqual(sum(1 for h in b["holdings"] if h.get("value_rescale") == "rejected"), 3)
+
     def test_thousands_filer_line_still_rescaled(self):
         # A $000s filer (lines as filed at 1/1000 of the peers, read x1000) is not in dollars: its one line read
         # 1/1000 too low (filed in dollars x1/1000) still lands on the peers' price x1000, as before.
