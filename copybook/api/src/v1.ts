@@ -40,11 +40,25 @@ export function perClassNotice(pinned: boolean, base: string, now = Date.now()):
 /** Changes to /v1, newest first. Served at /v1/changelog and summarised in the spec. */
 export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_version: string; breaking: boolean; status: 'shipped' | 'announced'; changes: string[] }[] = [
   {
-    id: '2026-11-30-past-quarters-date',
-    date: '2026-11-30',
+    id: '2026-12-01-past-quarters',
+    date: '2026-12-01',
+    shipped_at: '2026-12-01T10:16:00Z',
     schema_version: SCHEMA_VERSION,
     breaking: false,
-    status: 'announced',
+    status: 'shipped',
+    changes: [
+      'Past quarters by ticker are live for 2026Q1, 2025Q4 and 2025Q1: GET /v1/stocks/{stock}/holders?quarter= and /v1/changes/{quarter}?ticker= (or cusip=) list every 13F holder of the stock that quarter, including filers who have filed since, with exits. 2026Q2 follows once SEC publishes its late filings; other quarters still answer 400 quarter_incomplete_by_ticker.',
+      'Correction, filer books and past quarters: on Nov 30 we corrected 106 filer books (GET /v1/filers/{filer}/holdings/{quarter}) that showed an original 13F-HR where the filer had since filed a restatement amendment; they now show the amendment. The past-quarter holder lists above were rebuilt from the corrected books before going live, so no past quarter by ticker was ever served from the uncorrected ones.',
+      'Additive: a past-quarter response\'s `hq_build` now has `sig`, the signature of the filer books that quarter was built from, besides `quarter` and `built_at`. A different sig means the quarter was rebuilt from different books.',
+    ],
+  },
+  {
+    id: '2026-11-30-past-quarters-date',
+    date: '2026-11-30',
+    shipped_at: '2026-12-01T10:16:00Z',
+    schema_version: SCHEMA_VERSION,
+    breaking: false,
+    status: 'shipped',
     changes: [
       'Past quarters by ticker move from Mon Nov 30 to Tue Dec 1: we corrected 106 filer books to their later amended filings and are rebuilding past quarters from them. 2025Q4 and 2025Q1 stay early December; 2026Q2 once SEC publishes its late filings. A past quarter answers 400 quarter_incomplete_by_ticker until it is served; once served, its responses carry `hq_build` {quarter, built_at}.',
     ],
@@ -532,7 +546,7 @@ export const ERRORS = {
   server_error: 'Something went wrong on our side.',
   data_rebuilding: 'The stores this response reads are mid-rebuild (mixed builds); retry after the Retry-After seconds rather than read stale rows.',
   busy: 'The API is busy; retry after the Retry-After seconds.',
-  quarter_incomplete_by_ticker: "Past quarters by ticker aren't complete yet; use /v1/bulk/{quarter} or per-filer /v1/changes. Coverage by quarter: 2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December; 2026Q2 once SEC publishes its late filings.",
+  quarter_incomplete_by_ticker: "This quarter isn't served by ticker; use /v1/bulk/{quarter} or per-filer /v1/changes. Served by ticker: the latest quarter, 2026Q1, 2025Q4 and 2025Q1; 2026Q2 once SEC publishes its late filings.",
 } as const;
 export type ErrorCode = keyof typeof ERRORS;
 

@@ -5722,7 +5722,7 @@ describe('copybook api', () => {
     // FMR, which has since filed Q3): refused until the per-quarter index ships, on /changes and holders alike.
     for (const path of ['/v1/changes/2026Q2?ticker=NVDA', '/v1/stocks/NVDA/holders?quarter=2026Q2']) {
       const past = await v1(path);
-      expect([past.status, past.body.error.code, /\/v1\/bulk\/2026Q2/.test(past.body.error.message), /2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December/.test(past.body.error.message)]).toEqual([400, 'quarter_incomplete_by_ticker', true, true]);
+      expect([past.status, past.body.error.code, /\/v1\/bulk\/2026Q2/.test(past.body.error.message), /By ticker: 2026Q3, 2026Q1, 2025Q4 and 2025Q1; 2026Q2 once SEC/.test(past.body.error.message)]).toEqual([400, 'quarter_incomplete_by_ticker', true, true]);
     }
     // Past quarters by ticker from hq/ (the lead, Nov 30 and Dec 1): served only once the operator turns hq/ on with the
     // quarter's verified books signature and builds.json lists the quarter with that sig; a quarter built from other
