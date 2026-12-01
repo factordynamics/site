@@ -77,7 +77,18 @@ export const AFTER_HOURS_LABEL = 'filed after hours; EDGAR publishes it the next
 // every minute (about 600 ms of CPU per Cloudflare cron run from Nov 20, which Cloudflare's free-plan limit killed).
 let etParts: Intl.DateTimeFormat | null = null;
 let etHour: Intl.DateTimeFormat | null = null;
+// Each acceptance time is worked out once per isolate: formatToParts is still ~3 µs, and the report asks ~10 times a
+// row (Dec 1: ~26 ms of each minute's cron CPU on 1,060 rows, against the free plan's 10 ms limit).
+const listed = new Map<number, number | null>();
 export function edgarListedAt(acceptedMs: number): number | null {
+  let t = listed.get(acceptedMs);
+  if (t === undefined) {
+    if (listed.size >= 20_000) listed.clear();
+    listed.set(acceptedMs, (t = listedAt(acceptedMs)));
+  }
+  return t;
+}
+function listedAt(acceptedMs: number): number | null {
   etParts ??= new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' });
   const parts = Object.fromEntries(etParts.formatToParts(new Date(acceptedMs)).map((p) => [p.type, p.value]));
   const mins = Number(parts.hour) * 60 + Number(parts.minute);
