@@ -216,3 +216,45 @@ class BuildsSig(unittest.TestCase):
             self.assertEqual(hq["2026Q1"], {"built_at": "2026-11-25T02:07:13Z", "issuers": 2, "sig": "newsig"})
             # one 2025Q4 key not in R2 as built: the last verified sig stays, never the unverified new one
             self.assertEqual(hq["2025Q4"]["sig"], "oldsig4")
+
+
+class SingleLineInDollarBook(unittest.TestCase):
+    """A past quarter's book in dollars as filed keeps a line priced ~1/1000 of its peers held at its filed value,
+    never x1000 (hq/2026Q1, Dec 1: Diamant COST 6,726,899 shares, $6,726,899 filed, served $6.73B). REJECTED has
+    no entry for it: only the newest quarter's f/ shards fill that."""
+    COST, CAT, LLY, KO = "22160K105", "149123101", "532457108", "191216100"
+
+    def setUp(self):
+        self.saved = dict(moves.CONS), set(moves.REJECTED)
+        moves.CONS.clear(); moves.REJECTED.clear()
+        moves.CONS.update({("2026Q1", self.COST): 990.0, ("2026Q1", self.CAT): 470.0, ("2026Q1", self.LLY): 780.0,
+                           ("2026Q1", self.KO): 70.0})
+
+    def tearDown(self):
+        moves.CONS.clear(); moves.CONS.update(self.saved[0])
+        moves.REJECTED.clear(); moves.REJECTED.update(self.saved[1])
+
+    def rec(self, lines, scale):
+        """lines: (cusip, shares, value as filed); scale: how the book was read (1000 for a $000s filer)."""
+        rows = [["", "", "COM", c, None, s, v * scale, "SH", "x", None, v, scale, False] for c, s, v in lines]
+        return {"ok": True, "cik": "0001731124", "quarter": "2026Q1", "filing_date": "2026-05-12",
+                "columns": list(FB_COLUMNS), "rows": rows}
+
+    def test_dollar_book_holds_the_line_at_its_filed_value(self):
+        b = moves.book(self.rec([(self.COST, 6_726_899, 6_726_899), (self.CAT, 1_000, 470_000),
+                                 (self.LLY, 2_000, 1_560_000), (self.KO, 10_000, 700_000)], 1))
+        cost = next(h for h in b["holdings"] if h["cusip"] == self.COST)
+        self.assertEqual(cost["value"], 6_726_899)  # was 6,726,899,000
+        self.assertTrue(cost["price_outlier"])
+        self.assertEqual(cost["value_rescale"], "rejected")
+        self.assertEqual(sum(1 for h in b["holdings"] if h.get("price_outlier")), 1)
+
+    def test_thousands_filer_line_still_rescaled(self):
+        # A $000s filer (lines as filed at 1/1000 of the peers, read x1000) is not in dollars: its one line read
+        # 1/1000 too low (filed in dollars x1/1000) still lands on the peers' price x1000, as before.
+        rec = self.rec([(self.CAT, 1_000, 470), (self.LLY, 2_000, 1_560), (self.KO, 10_000, 700)], 1000)
+        rec["rows"].append(["", "", "COM", self.COST, None, 1_000, 990, "SH", "x", None, 0.99, 1000, False])
+        b = moves.book(rec)
+        cost = next(h for h in b["holdings"] if h["cusip"] == self.COST)
+        self.assertEqual(cost["value"], 990_000)
+        self.assertFalse(cost.get("value_rescale"))
