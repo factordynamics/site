@@ -30,7 +30,7 @@ from ingest import splits as sp
 from ingest.datasets import prev_quarter
 from ingest.filer_types import signature
 from ingest.bulk import FB_COLUMNS
-from ingest.parse import ABOVE_20K, consensus_prices, cusip_check_ok, debt_cusip, not_common, unit_verdict
+from ingest.parse import ABOVE_20K, consensus_prices, cusip_check_ok, debt_cusip, dollars_as_filed, not_common, unit_verdict
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
@@ -291,6 +291,14 @@ def book(rec: dict | None) -> dict | None:
     # not carry last build's change, value_delta or unreliable into this one.
     keep = [i for i, c in enumerate(cols) if c in FB_KEEP]
     rows = [{cols[i]: r[i] for i in keep} for r in rec.get("rows") or []]
+    # In dollars as filed by the book's own prices (parse.dollars_as_filed), for every quarter: REJECTED holds only the
+    # newest quarter's verdicts (enrich's f/ shards, curated books), so a past quarter's dollar book had a line priced
+    # ~1/1000 of the peers rescaled x1000 and served (hq/2026Q1, Dec 1: Diamant COST $6.73B filed $6.73M with shares =
+    # its value, Clear Point BRK.B $709M filed $709K). Such a line is held, as enrich holds it in the newest quarter.
+    dollars = dollars_as_filed(
+        [(h.get("cusip"), h["value_as_filed"] if h.get("value_as_filed") is not None else h.get("value") or 0, h.get("shares") or 0)
+         for h in rows if not h.get("put_call") and (h.get("shares_type") or "SH") == "SH"],
+        rec.get("quarter") or "", CONS, rec.get("filing_date") or "")
     for h in rows:
         h.setdefault("put_call", None)
         h["shares_type"] = h.get("shares_type") or "SH"
@@ -301,7 +309,7 @@ def book(rec: dict | None) -> dict | None:
             # The same rule as curated books (parse.unit_verdict); this copy has no cover total, so REJECTED carries
             # the in-dollars verdict that build.py (curated) or enrich.py (f/ shards) reached for the filing.
             f, rejected = unit_verdict(h["value"] / h["shares"], CONS.get((rec.get("quarter"), h.get("cusip"))),
-                                       (rec.get("cik"), rec.get("quarter"), h.get("cusip")) in REJECTED)
+                                       dollars or (rec.get("cik"), rec.get("quarter"), h.get("cusip")) in REJECTED)
             if rejected:
                 h["price_outlier"], h["value_rescale"] = True, "rejected"
             if f != 1.0:  # a line filed in thousands (or 1000x too large) against every other filer's price
