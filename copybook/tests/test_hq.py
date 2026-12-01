@@ -295,12 +295,13 @@ class LineDividedAtIngest(unittest.TestCase):
     def test_divided_line_off_the_peers_is_held(self):
         # BMO 2026Q1 ESLT: 23,302 shares, $1,048,635,486 filed ($45,000 a share), stored /1000 = $1.05M.
         b = self.book([(self.ESLT, 23_302, 1_048_635.486, 1_048_635_486)])
-        self.assertTrue(self.line(b, self.ESLT)["price_outlier"])
-        self.assertEqual(self.line(b, self.ESLT)["value_rescale"], "rejected")
+        h = self.line(b, self.ESLT)
+        self.assertTrue(h["price_outlier"])
+        self.assertEqual(moves.build.unreliable_side(h, "2026Q1"), "value")  # hq/ serves it at value 0
 
     def test_unlisted_divided_line_is_held(self):
         b = self.book([(self.RECORD, 1, 2_666.0, 2_666_000)])  # First Merchants: no peer price
-        self.assertTrue(self.line(b, self.RECORD)["price_outlier"])
+        self.assertEqual(moves.build.unreliable_side(self.line(b, self.RECORD), "2026Q1"), "value")
 
     def test_divided_line_at_the_peers_stands(self):
         # filed x1000 by the filer: 1,000 shares at $450,000; /1000 lands on the peers' $450
