@@ -927,20 +927,22 @@ function countsOf(rows: any[]) {
  */
 /**
  * Past quarters by ticker (R2 hq/{YYYYQn}/{issuer6}.json, every 13F holder of the issuer that quarter). A quarter is
- * served only when the operator has turned hq/ on (KV flag:hq, after ingest confirms a green run) and builds.json
- * `stores.hq.quarters` lists it with a build from after the restatement fix (HQ_FIXED_AFTER): the earlier builds were
- * made from filer books before 106 were corrected to their amendments (the lead, Nov 30), so they are never served.
- * On Cloudflare's copy (no hq/ there) a served quarter answers 503 with Retry-After, never 404 or an empty list.
+ * served only when the operator has turned hq/ on (KV flag:hq) with that quarter's verified books signature (KV
+ * flag:hq:sigs, {quarter: sig}, POST /ops/hq) and builds.json `stores.hq.quarters[q].sig` equals it: ingest writes the
+ * sig there once every hq/{q} file is in R2 as built (hq/{q}/index.json's sig is written before that, so isn't used).
+ * The sig names the filer books the quarter was built from, so a rebuild from other books turns serving off until
+ * re-verified (the lead, Dec 1: built_at is the oldest file's stamp and doesn't move on a partial resend). On Cloudflare's copy (no hq/ there) a
+ * served quarter answers 503 with Retry-After, never 404 or an empty list.
  */
-export const HQ_FIXED_AFTER = '2026-11-30T05:46:00Z';
-export async function hqServed(env: Env, quarter: string): Promise<{ built_at: string; issuers: number | null } | null> {
+export async function hqServed(env: Env, quarter: string): Promise<{ built_at: string; sig: string; issuers: number | null } | null> {
   if ((await env.DB.get('flag:hq').catch(() => null)) !== 'on') return null;
+  const sig = (JSON.parse((await env.DB.get('flag:hq:sigs').catch(() => null)) ?? '{}') as Record<string, string>)[quarter];
+  if (!sig) return null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const q = ((await buildsManifest(env, true)) as any)?.stores?.hq?.quarters?.[quarter];
-  const at = q?.built_at ? noMs(String(q.built_at)) : null;
-  if (!at || at < HQ_FIXED_AFTER) return null;
+  if (!q?.built_at || q.sig !== sig) return null;
   if (isCloudflare(env)) throw new NotOnThisHost(`hq/${quarter}`);
-  return { built_at: at, issuers: q.issuers ?? null };
+  return { built_at: noMs(String(q.built_at)) ?? String(q.built_at), sig, issuers: q.issuers ?? null };
 }
 /** An hq/ object as JSON, gunzipped when its bytes are a gzip stream (whatever its Content-Encoding says); null if absent. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -952,8 +954,9 @@ async function hqJson(env: Env, key: string): Promise<{ d: any; obj: any; source
   return { d: JSON.parse(new TextDecoder().decode(b)), obj, source: 'hq' };
 }
 /** A past quarter's own index (funds, classes, tickers), re-read every 10 minutes. */
-const HQ_IDX = new Map<string, { at: number; schema: number; funds: ClassList; classes: ClassList; tickers: Record<string, string> }>();
-async function hqIndex(env: Env, quarter: string): Promise<{ at: number; schema: number; funds: ClassList; classes: ClassList; tickers: Record<string, string> }> {
+type HqIndex = { at: number; schema: number; funds: ClassList; classes: ClassList; tickers: Record<string, string> };
+const HQ_IDX = new Map<string, HqIndex>();
+async function hqIndex(env: Env, quarter: string): Promise<HqIndex> {
   const c = HQ_IDX.get(quarter);
   if (c && Math.abs(Date.now() - c.at) <= 600_000) return c;
   const d = (await hqJson(env, `hq/${quarter}/index.json`))?.d;
@@ -1352,7 +1355,7 @@ ROUTES.push(
     if (past && hqOn) h = await holdersOf(env, is.code, timing, is.ticker, { perClass, cusip: asked, quarter: quarter! });
     if (!h) return v1error('not_found', 404, past && hqOn ? `No 13F filer reports holding ${is.ticker ?? is.code} in ${quarter}.` : `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
     if (past && !hqOn && latestQ) return incomplete(quarter!, latestQ);
-    const hqBuild = past && hqOn ? { hq_build: { quarter, built_at: hqOn.built_at } } : {};
+    const hqBuild = past && hqOn ? { hq_build: { quarter, built_at: hqOn.built_at, sig: hqOn.sig } } : {};
     // Each filer's latest full book: periods differ by filer (a fund that filed its Q3 13F shows Q3). A past quarter
     // (hq/): every filer's book for it, so current_only doesn't apply.
     const keepQ = hqBuild.hq_build ? (() => { const q2 = new URLSearchParams(p.toString()); q2.set('current_only', 'false'); return holderFilter(q2)!; })() : keep;
@@ -1566,7 +1569,7 @@ ROUTES.push(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let rows: any[];
     let source: string;
-    let hqBuilt: { quarter: string; built_at: string } | null = null;
+    let hqBuilt: { quarter: string; built_at: string; sig: string } | null = null;
     let stamp: Stamp | undefined;
     const filer = p.get('filer');
     const stock = p.get('ticker') ?? p.get('cusip');
@@ -1599,7 +1602,7 @@ ROUTES.push(
       if (past && hqOn) h = await holdersOf(env, is.code, [], is.ticker, { perClass, cusip: asked, quarter });
       if (!h) return v1error('not_found', 404, past && hqOn ? `No 13F filer reports holding ${is.ticker ?? is.code} in ${quarter}.` : `No 13F filer reports holding ${is.ticker ?? is.code} in its latest book.`);
       if (past && !hqOn && latestQ) return incomplete(quarter, latestQ);
-      if (past && hqOn) hqBuilt = { quarter, built_at: hqOn.built_at };
+      if (past && hqOn) hqBuilt = { quarter, built_at: hqOn.built_at, sig: hqOn.sig };
       stamp = hqBuilt ? undefined : h.stamp;
       // Sized like the per-filer path: a trade at this filing's own value per share, never the value difference (a
       // price move is no trade: AAPL's +$14.87B row was +$3.58B of shares).

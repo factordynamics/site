@@ -1222,6 +1222,18 @@ export async function handleRequest(req: Request, env: Env): Promise<Response> {
     const plus = await loadPlanNames(env, true);
     return json({ ok: true, plus, names: { copy: planName('copy'), pro: planName('pro'), fund: planName('fund') } }, 200, h);
   }
+  // Past quarters by ticker (v1data hqServed): {on: bool, sigs?: {quarter: sig}}, the books signature ingest verified per
+  // quarter. Sigs given replace the stored ones; a quarter not listed isn't served.
+  if (req.method === 'POST' && path === '/ops/hq') {
+    if (!(await isOperator(env, req))) return json({ ok: false, error: 'not found' }, 404, h);
+    const b = await body(req);
+    const sigs = b.sigs as Record<string, unknown> | undefined;
+    if (typeof b.on !== 'boolean' || (sigs !== undefined && (typeof sigs !== 'object' || !sigs || Object.entries(sigs).some(([q, v]) => !/^\d{4}Q[1-4]$/.test(q) || typeof v !== 'string' || !/^[0-9a-f]{8,64}$/.test(v)))))
+      return json({ ok: false, error: 'on: true or false; sigs: {"2026Q1": "<hex sig>"}', code: 'bad_request' }, 400, h);
+    if (sigs) await env.DB.put('flag:hq:sigs', JSON.stringify(sigs));
+    await env.DB.put('flag:hq', b.on ? 'on' : 'off');
+    return json({ ok: true, on: b.on, sigs: JSON.parse((await env.DB.get('flag:hq:sigs')) ?? '{}') }, 200, h);
+  }
   if (req.method === 'POST' && path === '/ops/gate-token') {
     if (!(await isOperator(env, req))) return json({ ok: false, error: 'not found' }, 404, h);
     // {hours: 1-336} for a same-day token (the Sunday gate), else {days: 1-14}, default 7.

@@ -5724,8 +5724,9 @@ describe('copybook api', () => {
       const past = await v1(path);
       expect([past.status, past.body.error.code, /\/v1\/bulk\/2026Q2/.test(past.body.error.message), /2026Q1 from Tue Dec 1; 2025Q4 and 2025Q1 in early December/.test(past.body.error.message)]).toEqual([400, 'quarter_incomplete_by_ticker', true, true]);
     }
-    // Past quarters by ticker from hq/ (the lead, Nov 30): served only once the operator turns flag:hq on AND builds.json
-    // lists the quarter with a build after the restatement fix; never the pre-fix build. Objects may be gzipped.
+    // Past quarters by ticker from hq/ (the lead, Nov 30 and Dec 1): served only once the operator turns hq/ on with the
+    // quarter's verified books signature and builds.json lists the quarter with that sig; a quarter built from other
+    // books (another sig, or none yet) is never served. Objects may be gzipped.
     // Their own meter, so these reads don't use up the test's minute (it is near 60); restored after.
     const meterWas = env.METER;
     env.METER = memMeters(() => Date.now());
@@ -5738,21 +5739,28 @@ describe('copybook api', () => {
       ['0000000503', 'Old Fund C', null, 'bank', false, '2026Q2', 0, 30, 0, 2000, 'exited', null],
     ] })));
     const pastQ = async () => { const r = await v1('/v1/stocks/NVDA/holders?quarter=2026Q2'); return [r.status, r.body.error?.code ?? null, r.body.data?.holders?.map((x: { filer: { cik: string } }) => x.filer.cik) ?? null, r.body.hq_build ?? null]; };
-    const setHq = (built_at: string) => hist.put('meta/builds.json', JSON.stringify({ quarters: ['2026Q3'], stores: { hq: { quarters: { '2026Q2': { built_at, issuers: 1 } } } } }));
-    await setHq('2026-12-01T06:00:00Z');
-    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // flag off
-    await env.DB.put('flag:hq', 'on');
+    const setHq = (built_at: string, sig?: string) => hist.put('meta/builds.json', JSON.stringify({ quarters: ['2026Q3'], stores: { hq: { quarters: { '2026Q2': { built_at, issuers: 1, ...(sig ? { sig } : {}) } } } } }));
+    const ops = (b: unknown) => handleRequest(new Request('https://api.test/ops/hq', { method: 'POST', headers: { authorization: `Bearer ${env.HEALTH_TOKEN}`, 'user-agent': 'copybook-ops', 'content-type': 'application/json' }, body: JSON.stringify(b) }), env);
+    // built_at is the oldest file's stamp: a partial resend keeps the old one, and the sig decides.
     await setHq('2026-11-25T02:07:13Z');
-    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // the pre-fix build: never served
-    await setHq('2026-12-01T06:00:00Z');
-    expect(await pastQ()).toEqual([200, null, ['0000000501', '0000000502'], { quarter: '2026Q2', built_at: '2026-12-01T06:00:00Z' }]);
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // off
+    expect((await ops({ on: true, sigs: { '2026Q2': 'not-hex' } })).status).toBe(400);
+    expect(await (await ops({ on: true, sigs: { '2026Q2': '0123456789ab' } })).json()).toEqual({ ok: true, on: true, sigs: { '2026Q2': '0123456789ab' } });
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // builds.json has no sig yet
+    await setHq('2026-11-25T02:07:13Z', 'a2b0f847297c');
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]); // another sig (books since replaced): never served
+    await ops({ on: true, sigs: { '2026Q2': 'a2b0f847297c' } });
+    expect(await pastQ()).toEqual([200, null, ['0000000501', '0000000502'], { quarter: '2026Q2', built_at: '2026-11-25T02:07:13Z', sig: 'a2b0f847297c' }]);
     const pch = (await v1('/v1/changes/2026Q2?ticker=NVDA')).body;
-    expect([pch.hq_build?.built_at, pch.data.map((r: { filer: { cik: string }; change: string }) => [r.filer.cik, r.change]).sort()]).toEqual(['2026-12-01T06:00:00Z', [['0000000501', 'added'], ['0000000502', 'trimmed'], ['0000000503', 'exited']]]);
+    expect([pch.hq_build?.sig, pch.data.map((r: { filer: { cik: string }; change: string }) => [r.filer.cik, r.change]).sort()]).toEqual(['a2b0f847297c', [['0000000501', 'added'], ['0000000502', 'trimmed'], ['0000000503', 'exited']]]);
     // Cloudflare's copy has no hq/: a served quarter is unavailable there (503 Retry-After via NotOnThisHost), never 404 or empty.
     const { hqServed, NotOnThisHost: NotHere } = await import('../src/v1data');
     await expect(hqServed({ ...env, MOVED_TO: 'https://gene.test/copybook/' } as Env, '2026Q2')).rejects.toBeInstanceOf(NotHere);
     expect(await hqServed({ ...env, MOVED_TO: 'https://gene.test/copybook/' } as Env, '2025Q1')).toBeNull(); // not listed: the 400 stands
+    await ops({ on: false });
+    expect(await pastQ()).toEqual([400, 'quarter_incomplete_by_ticker', null, null]);
     await env.DB.delete('flag:hq');
+    await env.DB.delete('flag:hq:sigs');
     hist.m.delete('meta/builds.json');
     for (const k of ['hq/2026Q2/index.json', 'hq/2026Q2/67066G.json']) hist.m.delete(k);
     env.METER = meterWas;
