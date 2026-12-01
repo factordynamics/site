@@ -267,3 +267,43 @@ class SingleLineInDollarBook(unittest.TestCase):
         cost = next(h for h in b["holdings"] if h["cusip"] == self.COST)
         self.assertEqual(cost["value"], 990_000)
         self.assertFalse(cost.get("value_rescale"))
+
+
+class LineDividedAtIngest(unittest.TestCase):
+    """A line ingest divided by 1000 (over $20k a share as filed) is held unless it then prices at its peers'."""
+    ESLT, KO, PEP, RECORD = "M3760D101", "191216100", "713448108", "RECORD000"
+
+    def setUp(self):
+        self.saved = dict(moves.CONS), set(moves.REJECTED)
+        moves.CONS.clear(); moves.REJECTED.clear()
+        moves.CONS.update({("2026Q1", self.ESLT): 450.0, ("2026Q1", self.KO): 70.0, ("2026Q1", self.PEP): 150.0})
+
+    def tearDown(self):
+        moves.CONS.clear(); moves.CONS.update(self.saved[0])
+        moves.REJECTED.clear(); moves.REJECTED.update(self.saved[1])
+
+    def book(self, extra):
+        rows = [["", "", "COM", c, None, s, v, "SH", "x", None, v, 1.0, False]
+                for c, s, v in ((self.KO, 10_000, 700_000), (self.PEP, 1_000, 150_000))]
+        rows += [["", "", "COM", c, None, s, v, "SH", "x", None, vf, v / vf, True] for c, s, v, vf in extra]
+        return moves.book({"ok": True, "cik": "0000927971", "quarter": "2026Q1", "filing_date": "2026-05-14",
+                           "columns": list(FB_COLUMNS), "rows": rows})
+
+    def line(self, b, cusip):
+        return next(h for h in b["holdings"] if h["cusip"] == cusip)
+
+    def test_divided_line_off_the_peers_is_held(self):
+        # BMO 2026Q1 ESLT: 23,302 shares, $1,048,635,486 filed ($45,000 a share), stored /1000 = $1.05M.
+        b = self.book([(self.ESLT, 23_302, 1_048_635.486, 1_048_635_486)])
+        self.assertTrue(self.line(b, self.ESLT)["price_outlier"])
+        self.assertEqual(self.line(b, self.ESLT)["value_rescale"], "rejected")
+
+    def test_unlisted_divided_line_is_held(self):
+        b = self.book([(self.RECORD, 1, 2_666.0, 2_666_000)])  # First Merchants: no peer price
+        self.assertTrue(self.line(b, self.RECORD)["price_outlier"])
+
+    def test_divided_line_at_the_peers_stands(self):
+        # filed x1000 by the filer: 1,000 shares at $450,000; /1000 lands on the peers' $450
+        b = self.book([(self.ESLT, 1_000, 450_000.0, 450_000_000)])
+        self.assertFalse(self.line(b, self.ESLT).get("value_rescale"))
+        self.assertEqual(sum(1 for h in b["holdings"] if h.get("price_outlier")), 0)

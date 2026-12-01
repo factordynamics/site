@@ -303,6 +303,11 @@ def book(rec: dict | None) -> dict | None:
     q0 = rec.get("quarter") or ""
     dollars = dollars_as_filed(lines, q0, CONS, rec.get("filing_date") or "") or not (
         (rec.get("filing_date") or "") < DOLLARS_FROM or thousands_as_filed(lines, q0, CONS))
+    # The book's own unit factor (median value / value as filed): a line ingest divided by 1000 on top of it
+    # (parse.row_overstated, a share line over $20k) sits at ~1/1000 of it.
+    sc = sorted(h["value"] / h["value_as_filed"] for h in rows
+                if (h.get("value") or 0) > 0 and (h.get("value_as_filed") or 0) > 0)
+    book_scale = sc[len(sc) // 2] if sc else None
     for h in rows:
         h.setdefault("put_call", None)
         h["shares_type"] = h.get("shares_type") or "SH"
@@ -324,6 +329,12 @@ def book(rec: dict | None) -> dict | None:
                 FIXED[0] += 1
             q = rec.get("quarter") or ""
             near = CONS.get((q, h.get("cusip"))) or CONS.get((prev_quarter(q) if q else "", h.get("cusip")))
+            if book_scale and (h.get("value_as_filed") or 0) > 0 and h["value"] / h["value_as_filed"] <= 0.002 * book_scale \
+                    and not (near and 0.5 <= h["value"] / h["shares"] / near <= 2):
+                # divided by 1000 at ingest and not at the peers' price (or none to check): held at no value, never
+                # served 1000x too low (hq/2026Q1, Dec 1: BMO ESLT $1.05M served, $1.05B filed; First Merchants'
+                # unlisted lines). At the peers' price the division was right and the line stands.
+                h["price_outlier"], h["value_rescale"] = True, "rejected"
             if outlier(h["value"] / h["shares"], h.get("cusip") or "", near):
                 h["price_outlier"] = True
     q = {k: v for k, v in rec.items() if k not in ("rows", "columns")} | {"holdings": rows}
