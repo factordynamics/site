@@ -178,3 +178,41 @@ class PastQuarters(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildsSig(unittest.TestCase):
+    """meta/builds.json stores.hq lists each quarter's sig once every one of its keys is in R2 as built: readers gate on
+    the sig, because a partial resend keeps built_at (the oldest key's stamp)."""
+
+    def test_sig_published_only_when_every_key_matches(self):
+        from unittest import mock
+        from ingest import upload_history as up
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "h").mkdir()
+            for q, sig in (("2026Q1", "newsig"), ("2025Q4", "newsig4")):
+                (data / "hq" / q).mkdir(parents=True)
+                (data / "hq" / q / "index.json").write_text(json.dumps({"sig": sig, "issuers": 2}))
+            sources = {f"hq/{q}/{k}.json": data / "x" for q in ("2026Q1", "2025Q4") for k in ("037833", "594918")}
+            digests = {k: "d" for k in sources}
+            stamps = {"hq/2026Q1/037833.json": "2026-11-25T02:07:13Z", "hq/2026Q1/594918.json": "2026-12-01T06:22:59Z",
+                      "hq/2025Q4/037833.json": "2026-11-28T23:07:54Z", "hq/2025Q4/594918.json": "2026-11-28T23:07:54Z"}
+            manifest = {**digests, "hq/2025Q4/594918.json": "stale", "_at": stamps,
+                        "_hq": {"2025Q4": {"sig": "oldsig4", "built_at": "2026-11-28T23:07:54Z", "issuers": 2}}}
+            sent = []
+            class Resp:
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+            def fake(req, timeout=0):
+                sent.append(json.loads(req.data))
+                return Resp()
+            with mock.patch.object(up, "HIST", data / "h"), mock.patch.object(up, "MANIFEST", data / "m.json"), \
+                    mock.patch.object(up, "BUILD", {"build_id": "gh-1", "data_built_at": "2026-12-01T06:22:59Z"}), \
+                    mock.patch.object(up, "API", "http://api.test", create=True), \
+                    mock.patch.object(up, "urlopen", fake), mock.patch.dict("os.environ", {"SCOPE": "full"}):
+                up.publish_builds(sources, digests, manifest, mock.Mock(get=lambda: "t"))
+            hq = sent[0]["stores"]["hq"]["quarters"]
+            # every 2026Q1 key matches: its new sig, built_at still the oldest stamp
+            self.assertEqual(hq["2026Q1"], {"built_at": "2026-11-25T02:07:13Z", "issuers": 2, "sig": "newsig"})
+            # one 2025Q4 key not in R2 as built: the last verified sig stays, never the unverified new one
+            self.assertEqual(hq["2025Q4"]["sig"], "oldsig4")

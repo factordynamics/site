@@ -368,7 +368,10 @@ def publish_builds(sources: dict, digests: dict, manifest: dict, token) -> None:
             idx = json.loads((HIST.parent / "hq" / q / "index.json").read_text())
             hq[q] = {"sig": idx["sig"], "built_at": at, "issuers": idx["issuers"]}
     if hq:
-        stores["hq"] = {"quarters": {q: {"built_at": v["built_at"], "issuers": v["issuers"]} for q, v in sorted(hq.items())}}
+        # sig: the quarter's index.json sig whose every key is in R2 as built here (its books, Nov 30): readers gate on
+        # it, since built_at is the oldest key's stamp and a partial resend (Dec 1: 5,271 of 12,863 2026Q1 keys) keeps it
+        stores["hq"] = {"quarters": {q: {"built_at": v["built_at"], "issuers": v["issuers"], "sig": v["sig"]}
+                                     for q, v in sorted(hq.items())}}
     for name in ("changes", "filer_view"):
         if quarters:
             stores[name] = {"build_id": BUILD.get("build_id"), "built_at": min(ok[(name, q)] for q in quarters)}
