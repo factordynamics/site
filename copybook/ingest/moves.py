@@ -30,7 +30,8 @@ from ingest import splits as sp
 from ingest.datasets import prev_quarter
 from ingest.filer_types import signature
 from ingest.bulk import FB_COLUMNS
-from ingest.parse import ABOVE_20K, consensus_prices, cusip_check_ok, debt_cusip, dollars_as_filed, not_common, unit_verdict
+from ingest.parse import (ABOVE_20K, DOLLARS_FROM, consensus_prices, cusip_check_ok, debt_cusip, dollars_as_filed,
+                          not_common, thousands_as_filed, unit_verdict)
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
@@ -295,10 +296,13 @@ def book(rec: dict | None) -> dict | None:
     # newest quarter's verdicts (enrich's f/ shards, curated books), so a past quarter's dollar book had a line priced
     # ~1/1000 of the peers rescaled x1000 and served (hq/2026Q1, Dec 1: Diamant COST $6.73B filed $6.73M with shares =
     # its value, Clear Point BRK.B $709M filed $709K). Such a line is held, as enrich holds it in the newest quarter.
-    dollars = dollars_as_filed(
-        [(h.get("cusip"), h["value_as_filed"] if h.get("value_as_filed") is not None else h.get("value") or 0, h.get("shares") or 0)
-         for h in rows if not h.get("put_call") and (h.get("shares_type") or "SH") == "SH"],
-        rec.get("quarter") or "", CONS, rec.get("filing_date") or "")
+    # A book whose prices decide neither way (Diamant 2026Q1: most lines filed with shares = value) holds such a line
+    # too: x1000 only when the book itself prices as a $000s filer, never on one line's price alone.
+    lines = [(h.get("cusip"), h["value_as_filed"] if h.get("value_as_filed") is not None else h.get("value") or 0,
+              h.get("shares") or 0) for h in rows if not h.get("put_call") and (h.get("shares_type") or "SH") == "SH"]
+    q0 = rec.get("quarter") or ""
+    dollars = dollars_as_filed(lines, q0, CONS, rec.get("filing_date") or "") or not (
+        (rec.get("filing_date") or "") < DOLLARS_FROM or thousands_as_filed(lines, q0, CONS))
     for h in rows:
         h.setdefault("put_call", None)
         h["shares_type"] = h.get("shares_type") or "SH"
