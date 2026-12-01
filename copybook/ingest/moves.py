@@ -334,8 +334,9 @@ def book(rec: dict | None) -> dict | None:
                 # divided by 1000 at ingest and not at the peers' price (or none to check): held at no value, never
                 # served 1000x too low (hq/2026Q1, Dec 1: BMO ESLT $1.05M served, $1.05B filed; First Merchants'
                 # unlisted lines). At the peers' price the division was right and the line stands. price_outlier alone
-                # (no value_rescale) holds its value side: build.unreliable_side "value", hq/ value 0.
-                h["price_outlier"] = True
+                # (no value_rescale) holds its value side: build.unreliable_side "value", hq/ value 0, even when the
+                # cross-filer guard also marks it suspect_units (dry run 46687065151: 20 such rows kept their value).
+                h["price_outlier"], h["value_divided"] = True, True
             if outlier(h["value"] / h["shares"], h.get("cusip") or "", near):
                 h["price_outlier"] = True
     q = {k: v for k, v in rec.items() if k not in ("rows", "columns")} | {"holdings": rows}

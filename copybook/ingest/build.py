@@ -1091,6 +1091,8 @@ def unreliable_side(r: dict, quarter: str | None) -> str | None:
     not flagged."""
     if not (r.get("suspect_units") or r.get("price_outlier")) or r.get("shares_type") == "PRN":
         return None
+    if r.get("value_divided") and not r.get("put_call"):  # moves.book: divided by 1000 at ingest, off the peers
+        return "value"
     if r.get("suspect_reason") in ("reissue_ratio_not_applied", "mixed_scale", "sign_mismatch", "different_security") \
             or r.get("put_call") \
             or r.get("value_rescale") == "rejected":  # Mizuho Securities MCHP: neither as filed nor x1000 reconciles

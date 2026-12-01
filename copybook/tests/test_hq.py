@@ -298,6 +298,7 @@ class LineDividedAtIngest(unittest.TestCase):
         h = self.line(b, self.ESLT)
         self.assertTrue(h["price_outlier"])
         self.assertEqual(moves.build.unreliable_side(h, "2026Q1"), "value")  # hq/ serves it at value 0
+        self.assertEqual(moves.build.unreliable_side(h | {"suspect_units": True}, "2026Q1"), "value")
 
     def test_unlisted_divided_line_is_held(self):
         b = self.book([(self.RECORD, 1, 2_666.0, 2_666_000)])  # First Merchants: no peer price
