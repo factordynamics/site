@@ -3105,55 +3105,44 @@ export async function dispatchRefresh(env: Env, scope: 'curated' | 'full', reaso
   return 'dispatched';
 }
 
-/** One cron, every minute; hourly work runs in the same invocation as that minute's poll so state writes never race. */
+/**
+ * Cloudflare's two triggers (wrangler.toml). The free plan allows 10 ms of CPU a run and kills runs that keep going over
+ * (Dec 1: ~100 ms a minute run, 4-60% killed), so a kill must never cost what matters. The minute run does the alert
+ * work, the status probe and failover first, and the cheap-to-retry webhook retries and sync publish last; the 5-minute
+ * run does the rest (latency.json, the jobs queue, the missed-filing detector, dispatch), each step resumable. gene has
+ * one trigger and its minute runs everything (when it polls).
+ */
+export const SLOW_CRON = '*/5 * * * *';
+type Mode = 'minute' | 'slow' | 'all';
+
 interface Job {
   name: 'backstop' | 'events' | 'digest' | 'watch' | 'revenue' | 'weekly' | 'issuers' | 'seasonal' | 'ops' | 'quota' | 'email2' | 'namesWeekly' | 'kahnConfirm' | 'winter' | 'parquet';
   at: number;
+  /** Runs started: a run killed mid-job leaves it queued with its try counted (jobs:due shows what kills cost). */
+  tries?: number;
 }
 
-export async function runScheduled(env: Env, scheduledTime: number): Promise<Record<string, unknown>> {
+export async function runScheduled(env: Env, scheduledTime: number, cron = '* * * * *'): Promise<Record<string, unknown>> {
   (await import('./failover')).bootAt();
   await (await import('./env')).loadPlanNames(env);
   // Two hosts (Cloudflare polls, gene serves members): state synced both ways, one poller at a time (failover.ts).
   const fo = await import('./failover');
-  if (fo.syncOn(env)) return fo.syncedMinute(env, scheduledTime, (e) => runMinute(e, scheduledTime));
-  return runMinute(env, scheduledTime);
+  const slow = cron === SLOW_CRON;
+  if (slow && !fo.isCloudflare(env)) return { skipped: 'the 5-minute trigger is Cloudflare\'s; gene\'s minute runs everything' };
+  const mode: Mode = slow ? 'slow' : fo.isCloudflare(env) ? 'minute' : 'all';
+  const run = (e: Env, checkpoint?: () => Promise<void>) => runMinute(e, scheduledTime, mode, checkpoint);
+  if (fo.syncOn(env)) return slow ? fo.syncedSlow(env, scheduledTime, run) : fo.syncedMinute(env, scheduledTime, run);
+  return runMinute(env, scheduledTime, mode);
 }
 
-async function runMinute(env: Env, scheduledTime: number): Promise<Record<string, unknown>> {
+/** The jobs whose time is this minute (the backstop's index check aside). */
+function jobsDueAt(cf: boolean, scheduledTime: number): Job[] {
   const t = new Date(scheduledTime);
-  const out: Record<string, unknown> = {};
-  const step = async (name: string, fn: () => Promise<unknown>) => {
-    try {
-      out[name] = await fn();
-    } catch (err) {
-      out[name] = `error: ${err}`;
-    }
-  };
-  // /status/'s 1-minute probe of the members' API: Cloudflare's cron only, started now so it never delays the polls.
-  const fo = await import('./failover');
-  const st = fo.isCloudflare(env) ? await import('./status') : null;
-  const probe = st?.probeOnce(env, scheduledTime);
-  // Alerts first: the 13F and Form 4 / 13D/G polls always run, at the start of the invocation.
-  secBudget.left = Number(env.SEC_BUDGET ?? 40);
-  await step('poll', () => runPoll(env, scheduledTime));
-  await step('events_poll', () => runEventPoll(env, scheduledTime));
-  await step('mail_retry', async () => (await import('./email')).retryMail(env));
-  await step('mail_held', () => flushHeld(env, scheduledTime));
-  await step('latency_retime', () => retimeLatency(env));
-  // The missed-filing detector, every 10 minutes whatever else the minute did: it only reads feed
-  // pages with the SEC budget the polls left, and the polls send what it finds from the next minute.
-  if (t.getUTCMinutes() % 10 === 5) await step('missed', () => runMissedDetector(env, scheduledTime));
-  // A minute that sent or read filings has spent its CPU on them: the hourly and daily jobs wait for
-  // the next quiet minute (one per minute), and webhook retries for the next.
-  const count = (x: unknown) => (Array.isArray(x) ? x.length : typeof x === 'number' ? x : 0);
-  const p = out.poll as { filings?: unknown; deferred?: number } | undefined;
-  const e = out.events_poll as { events?: unknown } | undefined;
-  const busy = count(p?.filings) + count(p?.deferred) + count(e?.events) > 0;
   const m = t.getUTCMinutes();
   const h = t.getUTCHours();
+  const quietSeason = !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000);
   const due: Job[] = [];
-  if (m === 17 || (!busy && (await indexChanged(env, scheduledTime).catch(() => false)))) due.push({ name: 'backstop', at: scheduledTime });
+  if (m === 17) due.push({ name: 'backstop', at: scheduledTime });
   if (m === 47) due.push({ name: 'events', at: scheduledTime });
   if (m === 32 && h === 3) due.push({ name: 'digest', at: scheduledTime - 3600_000 });
   if (m === 52) due.push({ name: 'watch', at: scheduledTime });
@@ -3177,18 +3166,73 @@ async function runMinute(env: Env, scheduledTime: number): Promise<Record<string
   if (m % 10 === 9) due.push({ name: 'issuers', at: scheduledTime });
   // Last winter's events for members' names: gene, every 5 minutes, except from 3 days before a 13F deadline to the day
   // after, when the SEC budget is the alerts'.
-  if (m % 5 === 4 && !fo.isCloudflare(env) && !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000)) due.push({ name: 'winter', at: scheduledTime });
-  // Newly followed names' winter (the lead, Nov 11): every minute after alert polling, busy or not, with what the minute's
-  // SEC budget left; not in the deadline windows, when the budget is the alerts'.
-  const quietSeason = !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000);
+  if (m % 5 === 4 && !cf && !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000)) due.push({ name: 'winter', at: scheduledTime });
   // Parquet bulk exports (parquet.ts): gene, hourly in the US night (06-10 UTC), one CSV per run whose Parquet is missing
   // or older than it; ~20 s and ~600 MB for a 1.6M-row quarter, so never in the deadline windows.
-  if (m === 47 && h >= 6 && h <= 10 && !fo.isCloudflare(env) && quietSeason) due.push({ name: 'parquet', at: scheduledTime });
-  if (!fo.isCloudflare(env) && quietSeason && secBudget.left > 8) await step('winter_follow', () => import('./stockevents').then((x) => x.fillWinterFollowed(env)));
-  const rawQueue = await env.DB.get('jobs:due');
-  const queue = [...(JSON.parse(rawQueue ?? '[]') as Job[]), ...due].filter((j, i, all) => all.findIndex((x) => x.name === j.name) === i);
-  if (!busy && queue.length) {
-    const job = queue.shift()!;
+  if (m === 47 && h >= 6 && h <= 10 && !cf && quietSeason) due.push({ name: 'parquet', at: scheduledTime });
+  return due;
+}
+
+/**
+ * One run. minute: the polls, mail, status probe and failover, then webhook retries. slow: the 5-minute work. all: both,
+ * in the minute (gene). `checkpoint` saves what the run wrote so far for the sync (a killed run's writes still reach gene).
+ */
+async function runMinute(env: Env, scheduledTime: number, mode: Mode, checkpoint?: () => Promise<void>): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  const minute = mode !== 'slow';
+  const slowPart = mode !== 'minute';
+  const step = async (name: string, fn: () => Promise<unknown>) => {
+    try {
+      out[name] = await fn();
+    } catch (err) {
+      out[name] = `error: ${err}`;
+    }
+    // The 5-minute run saves its writes after every step, so a kill loses none of them.
+    if (mode === 'slow') await checkpoint?.();
+  };
+  const fo = await import('./failover');
+  const cf = fo.isCloudflare(env);
+  let busy = false;
+  if (minute) {
+    // /status/'s 1-minute probe of the members' API: Cloudflare's cron only, started now so it never delays the polls.
+    const st = cf ? await import('./status') : null;
+    const probe = st?.probeOnce(env, scheduledTime);
+    // Alerts first: the 13F and Form 4 / 13D/G polls always run, at the start of the invocation.
+    secBudget.left = Number(env.SEC_BUDGET ?? 40);
+    await step('poll', () => runPoll(env, scheduledTime));
+    await step('events_poll', () => runEventPoll(env, scheduledTime));
+    await step('mail_retry', async () => (await import('./email')).retryMail(env));
+    await step('mail_held', () => flushHeld(env, scheduledTime));
+    const count = (x: unknown) => (Array.isArray(x) ? x.length : typeof x === 'number' ? x : 0);
+    const p = out.poll as { filings?: unknown; deferred?: number } | undefined;
+    const e = out.events_poll as { events?: unknown } | undefined;
+    busy = count(p?.filings) + count(p?.deferred) + count(e?.events) > 0;
+    // status.json every minute, busy or not (its build is under 1 ms), then failover A without anyone: both of gene's
+    // front doors down 2 minutes -> api.json to this Worker, and back (autofailover.ts).
+    if (st && probe) await step('status', () => st.runStatus(env, scheduledTime, probe, true));
+    if (st && probe) await step('auto_failover', async () => (await import('./autofailover')).runAutoFailover(env, scheduledTime, (await probe).ok));
+  } else secBudget.left = Math.min(Number(env.SEC_BUDGET ?? 40), 20);
+  if (slowPart) {
+    // The 5-minute run covers its 5 minutes: every job whose minute falls in them, and the detector's.
+    const minutes = mode === 'slow' ? [0, 1, 2, 3, 4].map((i) => scheduledTime + i * 60_000) : [scheduledTime];
+    await step('latency_retime', () => retimeLatency(env));
+    // The missed-filing detector, every 10 minutes: it only reads feed pages with the SEC budget the polls left, and the
+    // polls send what it finds from the next minute.
+    if (minutes.some((x) => new Date(x).getUTCMinutes() % 10 === 5)) await step('missed', () => runMissedDetector(env, scheduledTime));
+    // A minute that sent or read filings has spent its CPU on them: the hourly and daily jobs wait for a quiet run.
+    const due = minutes.flatMap((x) => jobsDueAt(cf, x));
+    if (!busy && (await indexChanged(env, scheduledTime).catch(() => false))) due.push({ name: 'backstop', at: scheduledTime });
+    const quiet = !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000);
+    if (!cf && quiet && secBudget.left > 8) await step('winter_follow', () => import('./stockevents').then((x) => x.fillWinterFollowed(env)));
+    let stored = (await env.DB.get('jobs:due')) ?? '[]';
+    let queue = [...(JSON.parse(stored) as Job[]), ...due].filter((j, i, all) => all.findIndex((x) => x.name === j.name) === i);
+    // One job a quiet minute (gene), two a 5-minute run. A job starts at the back of the saved queue with its try
+    // counted and leaves it only when it ends: a run killed mid-job leaves it to the next run, behind the others.
+    for (let n = 0; !busy && queue.length && n < (mode === 'slow' ? 2 : 1); n++) {
+      const job = queue[0];
+      queue = [...queue.slice(1), { ...job, tries: (job.tries ?? 0) + 1 }];
+      stored = JSON.stringify(queue);
+      await env.DB.put('jobs:due', stored);
     const run: Record<Job['name'], () => Promise<unknown>> = {
       backstop: () => runBackstop(env, job.at),
       events: () => runEvents(env, scheduledTime),
@@ -3213,27 +3257,30 @@ async function runMinute(env: Env, scheduledTime: number): Promise<Record<string
       winter: () => import('./stockevents').then((x) => x.fillWinter(env, Math.min(20, secBudget.left - 6))),
       parquet: () => import('./parquet').then((x) => x.buildParquet(env)),
     };
-    await step(job.name, run[job.name]);
-  }
-  if (queue.length) out.deferred_jobs = queue.map((j) => j.name);
-  // The public latency.json, on every quiet minute (a busy one has spent its CPU on alerts; the next one catches up).
-  if (!busy) await step('latency_json', () => import('./index').then((x) => x.publishLatency(env, scheduledTime)));
-  if (st && probe) await step('status', () => st.runStatus(env, scheduledTime, probe, !busy));
-  // Failover A without anyone: both of gene's front doors down 2 minutes -> api.json to this Worker, and back (autofailover.ts).
-  if (st && probe) await step('auto_failover', async () => (await import('./autofailover')).runAutoFailover(env, scheduledTime, (await probe).ok));
-  const next = JSON.stringify(queue);
-  if (next !== (rawQueue ?? '[]')) await env.DB.put('jobs:due', next);
-  // Chat and webhook retries get a slot every minute, so a deadline afternoon of back-to-back filings
-  // can't starve them: 2 on a busy minute, 5 on a quiet one, oldest due first.
-  await step('webhooks', () => runWebhookRetries(env, scheduledTime, busy ? 2 : 5));
-  // Every 3 hours, 10 minutes after gust's own cron: a full refresh only if that run didn't start.
-  if (t.getUTCMinutes() === 33 && t.getUTCHours() % 3 === 0) await step('dispatch', () => dispatchRefresh(env, 'full', 'scheduled by copybook-api', scheduledTime));
-  else if (env.GITHUB_DISPATCH_TOKEN) {
-    const pending = await env.DB.get('dispatch:pending');
-    if (pending) {
-      const p = JSON.parse(pending) as { reason: string; accession?: string };
-      await step('dispatch', () => dispatchRefresh(env, 'curated', p.reason, scheduledTime, p.accession));
+      await step(job.name, run[job.name]);
+      queue = queue.filter((j) => j.name !== job.name);
     }
+    const next = JSON.stringify(queue);
+    if (next !== stored) await env.DB.put('jobs:due', next);
+    if (queue.length) out.deferred_jobs = queue.map((j) => j.name);
+    // The public latency.json: every 5 minutes on Cloudflare, every quiet minute on gene.
+    if (!busy) await step('latency_json', () => import('./index').then((x) => x.publishLatency(env, scheduledTime, mode === 'slow' ? 300 : 60)));
+    // Every 3 hours, 10 minutes after gust's own cron: a full refresh only if that run didn't start.
+    if (minutes.some((x) => new Date(x).getUTCMinutes() === 33 && new Date(x).getUTCHours() % 3 === 0)) await step('dispatch', () => dispatchRefresh(env, 'full', 'scheduled by copybook-api', scheduledTime));
+    else if (env.GITHUB_DISPATCH_TOKEN) {
+      const pending = await env.DB.get('dispatch:pending');
+      if (pending) {
+        const p = JSON.parse(pending) as { reason: string; accession?: string };
+        await step('dispatch', () => dispatchRefresh(env, 'curated', p.reason, scheduledTime, p.accession));
+      }
+    }
+  }
+  if (minute) {
+    // What the alert steps wrote is saved for the sync before anything else can be killed.
+    await checkpoint?.();
+    // Chat and webhook retries get a slot every minute, so a deadline afternoon of back-to-back filings
+    // can't starve them: 2 on a busy minute, 5 on a quiet one, oldest due first. Last: a kill only delays them.
+    await step('webhooks', () => runWebhookRetries(env, scheduledTime, busy ? 2 : 5));
   }
   return out;
 }

@@ -419,7 +419,7 @@ export interface PollerLine {
  * (unless just back from a gap), publish what it wrote, write alive. gene: sync, and run the minute only while
  * Cloudflare's cron has been silent for 10 minutes.
  */
-export async function syncedMinute(env: Env, now: number, run: (env: Env) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+export async function syncedMinute(env: Env, now: number, run: (env: Env, checkpoint?: () => Promise<void>) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   if (isCloudflare(env)) {
     env = { ...env, DB: r2kv(env.HIST, env.DB) };
@@ -444,9 +444,18 @@ export async function syncedMinute(env: Env, now: number, run: (env: Env) => Pro
       out.poller = 'resuming: polls from next minute';
       return out;
     }
+    // Writes that killed runs (this trigger's, or the 5-minute one's) saved and never published, taken first: this run's
+    // own saves then carry them on, and the publish at the end sends them with this minute's.
     const written = new Map<string, number>();
-    Object.assign(out, await run({ ...env, DB: recording(env.DB, written) }));
+    const taken = await takePending(env, written);
+    const save = pendingSaver(env, 'minute', now, written);
+    Object.assign(out, await run({ ...env, DB: recording(env.DB, written) }, save));
+    await save();
     out.sync_published = await publish(env, written, now).catch((e) => `error: ${e}`);
+    if (typeof out.sync_published === 'number') {
+      const mine = save.id();
+      for (const [name, id] of name0(taken, mine)) await r2Put(env, `${PENDING}${name}.done`, id);
+    }
     return out;
   }
   // gene serves sign-in, pause and resume: what Resend refused here is retried here.
@@ -528,6 +537,60 @@ export async function syncedMinute(env: Env, now: number, run: (env: Env) => Pro
     out.sync_after = `error: ${e}`;
   }
   return out;
+}
+
+/**
+ * Cloudflare's 5-minute run (alerts.ts SLOW_CRON), only while this side polls (its minute heartbeat fresh, no operator
+ * hold): gene runs that work in its own minute otherwise. Its writes are saved after every step, never published here
+ * (the minute run alone writes this side's sync index, so the two runs can't overwrite each other's): the next minute
+ * run publishes them, a killed run's included.
+ */
+export async function syncedSlow(env: Env, now: number, run: (env: Env, checkpoint?: () => Promise<void>) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  env = { ...env, DB: r2kv(env.HIST, env.DB) };
+  const hold = JSON.parse((await r2Get(env, HOLD).catch(() => null)) ?? 'null') as { until?: string } | null;
+  if (hold?.until && Date.parse(hold.until) > now) return { poller: `held until ${hold.until}` };
+  const raw = await r2Get(env, ALIVE);
+  const last = raw ? Date.parse((JSON.parse(raw) as { last_run_at: string }).last_run_at) : 0;
+  if (now - last > GAP_MS) return { poller: 'not polling: gene runs this work' };
+  // A killed 5-minute run's saved writes the minute run hasn't published yet are carried on, not overwritten.
+  const written = new Map<string, number>();
+  await takePending(env, written, ['slow']);
+  const save = pendingSaver(env, 'slow', now, written);
+  const out = await run({ ...env, DB: recording(env.DB, written) }, save);
+  await save();
+  return { ...out, sync_pending: written.size };
+}
+
+/** Writes a run saved for the next minute run to publish, per trigger: {id, keys}; `<name>.done` holds the last id published. */
+const PENDING = 'sync/pending/';
+function pendingSaver(env: Env, name: 'minute' | 'slow', now: number, written: Map<string, number>): (() => Promise<void>) & { id: () => string | null } {
+  let n = 0;
+  let saved = '';
+  const save = async () => {
+    const keys = JSON.stringify(Object.fromEntries(written));
+    if (!written.size || keys === saved) return;
+    saved = keys;
+    // A new id each save: one the minute run already published can't hide what was written after it.
+    await r2Put(env, `${PENDING}${name}.json`, JSON.stringify({ id: `${now}:${++n}`, keys: Object.fromEntries(written) }));
+  };
+  return Object.assign(save, { id: () => (n ? `${now}:${n}` : null) });
+}
+
+/** What a minute run marks published: the 5-minute run's saved id it took, and its own last save (which holds the rest). */
+const name0 = (taken: [string, string][], mine: string | null): [string, string][] => [...taken.filter(([n]) => n !== 'minute'), ...(mine ? [['minute', mine] as [string, string]] : [])];
+
+/** Merges unpublished saved writes into `written` (the later change of a key wins); returns [name, id] to mark published. */
+export async function takePending(env: Env, written: Map<string, number>, names = ['minute', 'slow']): Promise<[string, string][]> {
+  const taken: [string, string][] = [];
+  for (const name of names) {
+    const raw = await r2Get(env, `${PENDING}${name}.json`);
+    if (!raw) continue;
+    const p = JSON.parse(raw) as { id: string; keys: Record<string, number> };
+    if ((await r2Get(env, `${PENDING}${name}.done`)) === p.id) continue;
+    for (const [k, t] of Object.entries(p.keys)) if (Math.abs(written.get(k) ?? 0) < Math.abs(t)) written.set(k, t);
+    taken.push([name, p.id]);
+  }
+  return taken;
 }
 
 /** The public poller line (/health): which host polls EDGAR and when it last ran; this host's uptime. */

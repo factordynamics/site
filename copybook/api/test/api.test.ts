@@ -1333,6 +1333,56 @@ describe('copybook api', () => {
     expect((await cf.DB.list({ prefix: '' })).keys).toEqual([]); // not one KV write on Cloudflare
   });
 
+  it("Cloudflare's 5-minute run is safe to kill: the next run finishes the killed job, a finished job never runs again, and the killed run's writes reach gene", async () => {
+    // A member watching a stock, so the watch job writes a synced key (issuers:tickers).
+    await putMember('w', 'w@example.com', 'active', ['warren-buffett']);
+    await putFollows('w', { stocks: ['AAPL'] });
+    const r2 = new MemR2();
+    // Cloudflare's isolate is killed right after a run saves its queue with the second job in flight: from then on
+    // nothing it starts ever finishes, as when the free plan's CPU limit ends a run.
+    let dead = false;
+    let duePuts = 0;
+    const hang = new Promise<never>(() => {});
+    const killable = {
+      get: (k: string) => (dead ? hang : r2.get(k)),
+      put: async (k: string, v: string, o?: { customMetadata?: Record<string, string> }) => {
+        if (dead) return hang;
+        await r2.put(k, v, o);
+        if (k === 'kv/jobs:due' && ++duePuts === 2) dead = true;
+      },
+      list: (o: { prefix: string }) => (dead ? hang : r2.list(o)),
+    } as unknown as R2;
+    const cf = (hist: R2) => ({ ...env, HIST: hist, MOVED_TO: 'https://gene.test/copybook/', SYNC: 'on', CF_API_TOKEN: 'cf', CF_ACCOUNT_ID: 'acct', BUILD_SHA: 'cccccccccccc1111' }) as Env;
+    const { runScheduled, SLOW_CRON } = await import('../src/alerts');
+    const { r2kv } = await import('../src/failover');
+    const store = r2kv(r2, env.DB);
+    const t0 = Date.parse(`${new Date().toISOString().slice(0, 10)}T14:50:00Z`);
+    const alive = (t: number) => r2.put('sync/alive-cloudflare.json', JSON.stringify({ last_run_at: new Date(t).toISOString() }));
+    // 14:50: its 5 minutes hold the watch map (14:52) and the quota check (14:53). The watch map ends; the run is killed
+    // as the quota check starts.
+    await alive(t0 - 60_000);
+    void runScheduled(cf(killable), t0, SLOW_CRON);
+    await vi.waitFor(() => expect(dead).toBe(true));
+    expect(JSON.parse((await store.get('jobs:due'))!)).toEqual([{ name: 'quota', at: t0 + 3 * 60_000, tries: 1 }]);
+    const saved = JSON.parse(new TextDecoder().decode(r2.m.get('sync/pending/slow.json')));
+    expect(Object.keys(saved.keys)).toContain('issuers:tickers');
+    // 15:00: a new isolate. The killed quota check runs (once: 15:03's is the same job) and the watch map doesn't again.
+    await alive(t0 + 9 * 60_000);
+    const next = await runScheduled(cf(r2), t0 + 10 * 60_000, SLOW_CRON);
+    expect(next).toHaveProperty('quota');
+    expect(next).not.toHaveProperty('watch');
+    expect(JSON.parse((await store.get('jobs:due'))!)).toEqual([]);
+    // 15:01: the minute run publishes what the 5-minute runs wrote, the killed one's included, and marks it published.
+    await alive(t0 + 10 * 60_000);
+    await runScheduled(cf(r2), t0 + 11 * 60_000);
+    const text = (k: string) => new TextDecoder().decode(r2.m.get(k));
+    expect(Object.keys(JSON.parse(text('sync/cloudflare.json')).keys)).toContain('issuers:tickers');
+    expect(text('sync/cloudflare/issuers:tickers')).toBe(await store.get('issuers:tickers'));
+    expect(text('sync/pending/slow.done')).toBe(JSON.parse(text('sync/pending/slow.json')).id);
+    // gene's minute has one trigger and no 5-minute run.
+    expect(await runScheduled(env, t0, SLOW_CRON)).toEqual({ skipped: "the 5-minute trigger is Cloudflare's; gene's minute runs everything" });
+  });
+
   it("email budget: Mailgun takes over past Resend's cap; a member's later alerts within 2 minutes (20 when email is short) go as one email; test members get 5 a day and no 13G email", async () => {
     const today = new Date().toISOString().slice(0, 10);
     const T = Date.parse(`${today}T15:00:00Z`);

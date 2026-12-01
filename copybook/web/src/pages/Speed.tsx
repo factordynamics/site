@@ -37,17 +37,22 @@ const BUCKETS: [string, number][] = [
   ['5–15 min', 900],
   ['15 min +', Infinity],
 ]
+const STATUS_URL = String(import.meta.env.VITE_LATENCY_URL).replace(/latency\.json$/, 'status.json')
 const time = (t: string) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'America/New_York' })
 
 export function Speed() {
   useTitle('Alert speed: EDGAR to inbox, every alert logged · Factor Dynamics')
   const tick = useTick(60_000, true)
   const lat = useAsync(loadLatency, [tick])
+  // The poller line from status.json, written every minute (latency.json is every 5 minutes, so its poller time ages).
+  const st = useAsync(() => fetch(`${STATUS_URL}?m=${Math.floor(Date.now() / 60_000)}`).then((r) => (r.ok ? (r.json() as Promise<{ freshness?: { poller_last_run?: string | null; poller_host?: string | null } }>) : null)).catch(() => null), [tick])
   // A failed minute's read keeps the last good log on screen; with none, the page says the load failed and never
   // reads as a season with no alerts (deadline day, Nov 16).
   const [good, setGood] = useState<Latency | null>(null)
   if (lat.data && lat.data !== good) setGood(lat.data)
   const d = lat.data ?? good
+  const pollerRun = st.data?.freshness?.poller_last_run ?? d?.poller_last_run
+  const pollerHost = st.data?.freshness?.poller_host ?? d?.poller_host
   // One computation for every figure on the page (lib/latencyStats speedRows): each row once, replays, tests,
   // later sends and missed filings listed but never in a median or a count of alerts.
   const all = useMemo(() => speedRows<LogRow>(d) as Row[], [d])
@@ -100,6 +105,11 @@ export function Speed() {
           </a>
           .
         </p>
+        {d?.generated_at && (
+          <p className="mt-2 text-[13.5px] text-ink-3">
+            These figures update every {(d.updates_every_seconds ?? 60) > 60 ? `${Math.round((d.updates_every_seconds ?? 60) / 60)} minutes` : 'minute'}, so an alert sent in the last few minutes may not be here yet. Last updated {time(d.generated_at)} ET.
+          </p>
+        )}
         {/* Days our daily email limit held alert emails back: said under the hero, so the figures below never read as if they hadn't. */}
         {limitDays.map(([day, text]) => (
           <p key={day} className="mt-3 flex gap-2 rounded-[10px] bg-[#fbecd3]/60 px-3.5 py-2.5 text-[14px] leading-snug text-[#5c3a00]">
@@ -196,10 +206,10 @@ export function Speed() {
         <h2 id="availability" className="text-[22px] font-semibold tracking-[-0.02em]">
           Availability
         </h2>
-        {d?.poller_last_run && (
+        {pollerRun && (
           <p className="mt-2 text-[14px] text-ink-2">
-            {Date.now() - Date.parse(d.poller_last_run) < 120_000 ? 'EDGAR checked within the last 2 min' : `EDGAR poller last ran ${ago(Date.now() - Date.parse(d.poller_last_run))} ago`}
-            {d.poller_host ? ` · ${d.poller_host === 'cloudflare' ? 'Cloudflare' : 'backup'}` : ''}.
+            {Date.now() - Date.parse(pollerRun) < 120_000 ? 'EDGAR checked within the last 2 min' : `EDGAR poller last ran ${ago(Date.now() - Date.parse(pollerRun))} ago`}
+            {pollerHost ? ` · ${pollerHost === 'cloudflare' ? 'Cloudflare' : 'backup'}` : ''}.
           </p>
         )}
         <h3 className="mt-5 text-[15px] font-semibold">Incidents</h3>

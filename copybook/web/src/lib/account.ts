@@ -567,6 +567,9 @@ export type Latency = {
   /** When the EDGAR poller last ran (ISO) and on which host, once the latency file carries them. */
   poller_last_run?: string | null
   poller_host?: string | null
+  /** When the file was written, and how often it is (300: every 5 minutes, from Cloudflare's 5-minute run). */
+  generated_at?: string | null
+  updates_every_seconds?: number | null
   /** The latest alerts, newest first (the API's `recent`, or its older `alerts`). */
   alerts: { slug: string; manager: string; quarter?: string | null; form: string; accession: string; accepted_at: string; sent_at: string; gap_seconds: number; channel?: string }[]
   /** Every live alert this season (the API's `alerts`), for /speed/'s figures; `alerts` above may be only the latest. */

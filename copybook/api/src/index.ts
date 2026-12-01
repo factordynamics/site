@@ -490,14 +490,14 @@ let publishedLatency = '';
  * Every quiet minute: the /latency report as a static public object (PUBLIC_BUCKET/latency.json through Cloudflare's
  * R2 API, so it works from the Worker and from a self-hosted copy alike). Written only when it changed.
  */
-export async function publishLatency(env: Env, now: number): Promise<string> {
+export async function publishLatency(env: Env, now: number, every = 60): Promise<string> {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID || !env.PUBLIC_BUCKET) return 'not configured';
-  // The poller line for /speed/ ("Poller last ran 40 s ago · Cloudflare"): the host running this minute wrote it. With
-  // two hosts it changes every minute, so latency.json is rewritten every quiet minute.
+  // The poller line, as of this write (/speed/ reads the minute-fresh one from status.json; this is its fallback).
   const fo = await import('./failover');
   // When this run finished (it publishes last), not the minute it started: "last ran 40 s ago" is then true.
   const poller = fo.syncOn(env) ? { poller_host: fo.isCloudflare(env) ? 'cloudflare' : 'server', poller_last_run: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') } : {};
-  const body = JSON.stringify({ ...(await buildLatency(env, now)), ...poller, generated_at: new Date(Math.floor(now / 60_000) * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z') });
+  // How often it is rewritten (/speed/ says so): every 5 minutes from Cloudflare's 5-minute run, every minute on gene.
+  const body = JSON.stringify({ ...(await buildLatency(env, now)), ...poller, updates_every_seconds: every, generated_at: new Date(Math.floor(now / 60_000) * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z') });
   const same = body.replace(/"generated_at":"[^"]*"/, '');
   if (same === publishedLatency && new Date(now).getUTCMinutes() % 30 !== 0) return 'unchanged';
   const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/r2/buckets/${env.PUBLIC_BUCKET}/objects/latency.json`, { method: 'PUT', headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, 'content-type': 'application/json', 'cache-control': 'public, max-age=60' }, body });
@@ -2197,12 +2197,12 @@ export default {
     }
     return res;
   },
-  async scheduled(event: { scheduledTime?: number }, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
+  async scheduled(event: { scheduledTime?: number; cron?: string }, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
     // gene: the cron's reads and writes go through the same in-memory stores as requests (a write drops a stale copy),
     // and buffered /track counts are written every minute even without traffic.
     const hot = await import('./hot');
     const e = hot.hotEnv(env);
-    ctx.waitUntil(hot.flushTrack(e).then(() => runScheduled(e, event.scheduledTime ?? Date.now())).then((r) => console.log(`cron: ${JSON.stringify(r)}`)));
+    ctx.waitUntil(hot.flushTrack(e).then(() => runScheduled(e, event.scheduledTime ?? Date.now(), event.cron)).then((r) => console.log(`cron: ${JSON.stringify(r)}`)));
   },
 };
 

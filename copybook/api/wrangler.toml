@@ -24,7 +24,9 @@ bucket_name = "copybook-history"
 # only when this cron has been silent for 10 minutes. KV syncs both ways through R2 and every send is claimed
 # once (SYNC = "on", src/failover.ts). See HOSTING.md.
 [triggers]
-crons = ["* * * * *"]
+# The minute: alerts, status probe, failover, sync. Every 5 minutes: latency.json, the jobs queue, the missed-filing
+# detector, dispatch (src/alerts.ts SLOW_CRON; the free plan's 10 ms CPU limit). gene fires only the minute (ops/server.mjs).
+crons = ["* * * * *", "*/5 * * * *"]
 
 [vars]
 CF_ACCOUNT_ID = "967e13dd88bb23b24662e62cbb6fd84f"
