@@ -562,8 +562,10 @@ export async function handleRequest(req: Request, env: Env): Promise<Response> {
     const st = await import('./status');
     // Alerts the per-member sent record stopped from reaching a member twice: total, the last 7 UTC days, per day.
     const dupes_blocked = await (await import('./alerts')).dupesBlocked(env);
+    // The 13F poll's failed EDGAR reads per UTC day (feed or company + CIK, timeout or other); counts only.
+    const poll_errors = await (await import('./alerts')).pollErrorsView(env, Date.now());
     const { pollerStatus } = await import('./failover');
-    return json({ ok: true, ...(await thisHost(env)), api_build: env.BUILD_SHA?.slice(0, 12) ?? null, ...(await pollerStatus(env, Date.now())), alert_latency_summary: summary, missed_recovered, dupes_blocked, alert_latency: url.searchParams.get('latency') === 'all' ? live : live.slice(0, 10), replays_excluded: all.length - live.length, mail_quota: await (async () => {
+    return json({ ok: true, ...(await thisHost(env)), api_build: env.BUILD_SHA?.slice(0, 12) ?? null, ...(await pollerStatus(env, Date.now())), alert_latency_summary: summary, missed_recovered, dupes_blocked, poll_errors, alert_latency: url.searchParams.get('latency') === 'all' ? live : live.slice(0, 10), replays_excluded: all.length - live.length, mail_quota: await (async () => {
       const { mailQuota, kindsView } = await import('./email');
       const m = (JSON.parse((await env.DB.get('host:mail-meter')) ?? 'null') ?? mailQuota) as typeof mailQuota;
       // Alert emails handed to the mailer this UTC day, by hour (both hosts: stats:sent is synced).

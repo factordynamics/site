@@ -1376,6 +1376,45 @@ export function rotation(ciks: CikMap, minute: number, n = 3): string[] {
   return [...new Set([...pick(featured), ...pick(all)])];
 }
 
+/** A failed EDGAR read in the 13F poll: the latest-filings feed, a filer's company feed, or a filing's own documents. */
+export interface PollError { read: 'getcurrent' | 'company' | 'filing'; cik?: string; accession?: string; kind: 'timeout' | 'other'; error: string }
+type PollErrorDay = { minutes_with_errors: number; getcurrent_minutes: number; last_minute: number; getcurrent_last_minute: number; by_read: Record<string, { timeout: number; other: number }> };
+const POLL_ERRORS = 'poll:errors';
+
+/**
+ * The 13F poll's failed reads per UTC day (KV poll:errors, 14 days), written only in a minute that had one. Logging
+ * only: it changes no retry, timeout or read order. getcurrent_minutes counts minutes whose feed read failed.
+ */
+async function countPollErrors(env: Env, now: number, errs: PollError[]): Promise<PollErrorDay> {
+  const all = JSON.parse((await env.DB.get(POLL_ERRORS)) ?? '{}') as Record<string, PollErrorDay>;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const minute = Math.floor(now / 60_000);
+  const d = (all[day] ??= { minutes_with_errors: 0, getcurrent_minutes: 0, last_minute: 0, getcurrent_last_minute: 0, by_read: {} });
+  // A minute counts once, though its filing reads are counted after its feed reads.
+  if (d.last_minute !== minute) d.minutes_with_errors++;
+  if (errs.some((e) => e.read === 'getcurrent') && d.getcurrent_last_minute !== minute) d.getcurrent_minutes++, (d.getcurrent_last_minute = minute);
+  d.last_minute = minute;
+  for (const e of errs) (d.by_read[e.read] ??= { timeout: 0, other: 0 })[e.kind]++;
+  const keep = Object.keys(all).sort().slice(-14);
+  await env.DB.put(POLL_ERRORS, JSON.stringify(Object.fromEntries(keep.map((k) => [k, all[k]]))));
+  return d;
+}
+
+/** /health's view: per UTC day, failed reads by kind, and the share of the day's minutes so far whose feed read failed. */
+export async function pollErrorsView(env: Env, now: number): Promise<Record<string, unknown>> {
+  const all = JSON.parse((await env.DB.get(POLL_ERRORS)) ?? '{}') as Record<string, PollErrorDay>;
+  const today = new Date(now).toISOString().slice(0, 10);
+  return Object.fromEntries(
+    Object.entries(all)
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([day, d]) => {
+        // The poll runs every minute on whichever host polls, so the day's minutes are its polls.
+        const minutes = day === today ? Math.max(1, Math.floor((now - Date.parse(`${day}T00:00:00Z`)) / 60_000)) : 1440;
+        return [day, { minutes_with_errors: d.minutes_with_errors, getcurrent_minutes: d.getcurrent_minutes, getcurrent_failed_share: Math.round((d.getcurrent_minutes / minutes) * 1000) / 1000, minutes_so_far: minutes, by_read: d.by_read }];
+      }),
+  );
+}
+
 /**
  * Every minute: EDGAR's latest 13F-HR filings, matched to curated managers by CIK, emailed with the
  * moves computed here from the filing and last quarter's book in R2. KV is written only when a
@@ -1435,12 +1474,13 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
   if (!curated) return { status: 'no cik map yet' };
   const extra = await extraMap(env);
   const ciks = withExtra(curated, extra);
-  const errors: string[] = [];
+  const errors: PollError[] = [];
+  const failed = (read: PollError['read'], err: unknown, cik?: string, accession?: string) => errors.push({ read, ...(cik ? { cik } : {}), ...(accession ? { accession } : {}), kind: (err as Error)?.name === 'TimeoutError' ? 'timeout' : 'other', error: String(err).slice(0, 200) });
   let entries: FeedEntry[] = [];
   try {
     entries = await feedSince('13F-HR', now - LOOKBACK_MS);
   } catch (err) {
-    errors.push(String(err));
+    failed('getcurrent', err);
   }
   const detectedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   // Filings the missed-filing detector found unsent past their window (KV missed:queue).
@@ -1453,15 +1493,18 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
     try {
       entries.push(...(await companyFilings(cik, '13F-HR')));
     } catch (err) {
-      errors.push(String(err));
+      failed('company', err, cik);
     }
   }
+  // The day's tally rides in the cron output whenever this minute had a failed read.
+  let errors_today = errors.length ? await countPollErrors(env, now, errors).catch(() => null) : null;
+  const counted = errors.length;
   const ids = new Set<string>();
   const feed = entries.filter((e) => (e.form === '13F-HR' || e.form === '13F-HR/A') && ciks[e.cik] && now - Date.parse(e.accepted) <= MAX_ALERT_AGE_DAYS * DAY && !ids.has(e.accession) && !!ids.add(e.accession));
-  if (!feed.length) return { status: 'none', ...(errors.length ? { errors } : {}) };
+  if (!feed.length) return { status: 'none', ...(errors.length ? { errors, errors_today } : {}) };
   const handled = JSON.parse((await env.DB.get('alerts:handled')) ?? '[]') as string[];
   const todo = feed.filter((e) => !handled.includes(e.accession));
-  if (!todo.length) return { status: 'none', ...(errors.length ? { errors } : {}) };
+  if (!todo.length) return { status: 'none', ...(errors.length ? { errors, errors_today } : {}) };
 
   const rawPeriods = await env.DB.get('alerts:periods');
   const periods = JSON.parse(rawPeriods ?? '{}') as Record<string, string>;
@@ -1571,7 +1614,7 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
       });
     } catch (err) {
       // One bad filing never blocks the rest: it is retried next minute, the others are recorded.
-      errors.push(`${e.accession}: ${err}`);
+      failed('filing', err, e.cik, e.accession);
     }
   }
   if (done.length) {
@@ -1595,7 +1638,8 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
   // A 13F is timed by the email that carries its moves: one sent without them is timed when they follow.
   const timed = fresh.filter((f) => !f.moves_pending);
   if (timed.length) await logLatency(env, timed.map((f) => (f.reveal ? { ...f, form: '13F-HR/A' } : f)), Date.now());
-  return { status: 'checked', filings: fresh.map((f) => `${f.slug} ${f.quarter}${f.moves ? '' : ' (no moves)'}`), ...sent, ...(deferred ? { deferred } : {}), ...(refresh ? { refresh } : {}), ...(errors.length ? { errors } : {}) };
+  if (errors.length > counted) errors_today = await countPollErrors(env, now, errors.slice(counted)).catch(() => errors_today);
+  return { status: 'checked', filings: fresh.map((f) => `${f.slug} ${f.quarter}${f.moves ? '' : ' (no moves)'}`), ...sent, ...(deferred ? { deferred } : {}), ...(refresh ? { refresh } : {}), ...(errors.length ? { errors, errors_today } : {}) };
 }
 
 /**
