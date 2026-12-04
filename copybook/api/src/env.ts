@@ -58,8 +58,6 @@ export interface Env {
   MAILGUN_API_KEY?: string;
   MAILGUN_DOMAIN?: string;
   MAILGUN_BASE?: string;
-  /** Fine-grained GitHub PAT (refcell/gust only, Actions: read and write) to dispatch the data refresh. */
-  GITHUB_DISPATCH_TOKEN?: string;
   /** Set (as a secret) only on a retired copy of the API: every request is redirected to this base. */
   MOVED_TO?: string;
   /** "on" (wrangler.toml): gene serves the data stores from memory and buffers /track counts (hot.ts). */

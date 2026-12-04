@@ -5304,25 +5304,25 @@ describe('copybook api', () => {
     expect(seen.get('0000000000')!).toBeGreaterThan(seen.get('0000000019')!);
   });
 
-  it('data refresh: a curated filing dispatches a curated run, at most every 20 minutes, never onto a queued run; none without a token', async () => {
-    const t0 = Date.parse('2026-11-16T15:01:00Z');
+  it('data refresh: a curated filing queues one request for gene, which reads the queue and acks what it ran', async () => {
+    const t0 = Date.parse('2026-12-04T17:01:00Z');
     const { dispatchRefresh } = await import('../src/alerts');
-    expect(await dispatchRefresh(env, 'curated', 'x', t0)).toBe('no token');
-    env.GITHUB_DISPATCH_TOKEN = 'ghp_test';
-    expect(await dispatchRefresh(env, 'curated', 'filing by warren-buffett', t0, 'A1')).toBe('dispatched');
-    expect(JSON.parse(gh.find((c) => c.method === 'POST')!.body!)).toEqual({ ref: 'main', inputs: { scope: 'curated', reason: 'filing by warren-buffett', accession: 'A1' } });
-    // 5 minutes later another filer files: held, then sent by the minute cron once 20 minutes have passed.
-    expect(await dispatchRefresh(env, 'curated', 'filing by dan-loeb', t0 + 5 * 60_000, 'A2')).toBe('spaced');
-    gh = [];
-    await cron(10, t0 + 10 * 60_000);
-    expect(gh.filter((c) => c.method === 'POST')).toHaveLength(0);
-    await cron(21, t0 + 20 * 60_000);
-    expect(JSON.parse(gh.find((c) => c.method === 'POST')!.body!).inputs.accession).toBe('A2');
-    expect(await env.DB.get('dispatch:pending')).toBeNull();
-    // A run already queued: skipped and kept pending.
-    ghQueued = 1;
-    expect(await dispatchRefresh(env, 'curated', 'later', t0 + 60 * 60_000)).toBe('skipped: run queued');
-    expect(await env.DB.get('dispatch:pending')).not.toBeNull();
+    const op = { authorization: `Bearer ${env.HEALTH_TOKEN}`, 'content-type': 'application/json' };
+    const read = async () => ((await (await handleRequest(new Request('https://x/ops/ingest-requests', { headers: op }), env)).json()) as { requests: { id: string }[] }).requests.map((r) => r.id);
+    expect(await dispatchRefresh(env, 'filing by warren-buffett', t0, '0001067983-26-000045')).toBe('queued 0001067983-26-000045');
+    // The same filing again (a retried minute) is one request; a second filer is another.
+    expect(await dispatchRefresh(env, 'filing by warren-buffett', t0 + 60_000, '0001067983-26-000045')).toBe('already queued');
+    await dispatchRefresh(env, 'filing by dan-loeb', t0 + 120_000, '0001040273-26-000012');
+    const ids = await read();
+    expect(ids).toEqual(['0001067983-26-000045', '0001040273-26-000012']);
+    // A request arriving during the run stays queued after the run acks the ids it read at its start.
+    await dispatchRefresh(env, 'filing by bill-ackman', t0 + 180_000, '0001336528-26-000009');
+    const ack = await handleRequest(new Request('https://x/ops/ingest-requests/ack', { method: 'POST', headers: op, body: JSON.stringify({ ids }) }), env);
+    expect(await ack.json()).toEqual({ ok: true, acked: 2 });
+    expect(await read()).toEqual(['0001336528-26-000009']);
+    // Operator only; and nothing reaches GitHub (refcell/gust is gone).
+    expect((await handleRequest(new Request('https://x/ops/ingest-requests'), env)).status).toBe(404);
+    expect(gh).toHaveLength(0);
   });
 
   it('Copy Fund seats: invites with their own sign-in, a shared book and peers, per-seat alert settings, billing stays with the owner', async () => {

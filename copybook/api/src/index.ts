@@ -1236,6 +1236,24 @@ export async function handleRequest(req: Request, env: Env): Promise<Response> {
     await env.DB.put('flag:hq', b.on ? 'on' : 'off');
     return json({ ok: true, on: b.on, sigs: JSON.parse((await env.DB.get('flag:hq:sigs')) ?? '{}') }, 200, h);
   }
+  // Curated data runs requested by the 13F poll (alerts.ts dispatchRefresh): gene's 1-minute timer reads the queue,
+  // starts copybook-data@curated when it isn't empty, and acks the ids it read once that run succeeded.
+  if (path === '/ops/ingest-requests' || path === '/ops/ingest-requests/ack') {
+    if (!(await isOperator(env, req))) return json({ ok: false, error: 'not found' }, 404, h);
+    const { INGEST_REQ } = await import('./alerts');
+    if (req.method === 'GET' && path === '/ops/ingest-requests') {
+      const keys = (await env.DB.list({ prefix: INGEST_REQ })).keys.map((k) => k.name);
+      const requests = (await Promise.all(keys.map((k) => env.DB.get(k)))).filter((v): v is string => !!v).map((v) => JSON.parse(v)).sort((a, b) => a.at.localeCompare(b.at));
+      return json({ ok: true, requests }, 200, { ...h, 'cache-control': 'no-store' });
+    }
+    if (req.method === 'POST' && path === '/ops/ingest-requests/ack') {
+      const ids = (await body(req)).ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 200 || ids.some((i) => typeof i !== 'string' || !/^[0-9-]{10,24}$/.test(i)))
+        return json({ ok: false, error: 'ids: the request ids read from GET /ops/ingest-requests', code: 'bad_request' }, 400, h);
+      for (const id of ids) await env.DB.delete(`${INGEST_REQ}${id}`);
+      return json({ ok: true, acked: ids.length }, 200, h);
+    }
+  }
   if (req.method === 'POST' && path === '/ops/gate-token') {
     if (!(await isOperator(env, req))) return json({ ok: false, error: 'not found' }, 404, h);
     // {hours: 1-336} for a same-day token (the Sunday gate), else {days: 1-14}, default 7.

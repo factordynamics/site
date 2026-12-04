@@ -1634,7 +1634,7 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
   await queueHeld(env, fresh);
   // A curated filer filed: refresh the data now, so pages, history and moves follow within ~15 minutes.
   const filed = done.filter((e) => curated[e.cik]);
-  const refresh = filed.length && rawPeriods ? await dispatchRefresh(env, 'curated', `filing by ${curated[filed[0].cik][0].slug}`, now, filed[0].accession) : undefined;
+  const refresh = filed.length && rawPeriods ? await dispatchRefresh(env, `filing by ${curated[filed[0].cik][0].slug}`, now, filed[0].accession) : undefined;
   // A 13F is timed by the email that carries its moves: one sent without them is timed when they follow.
   const timed = fresh.filter((f) => !f.moves_pending);
   if (timed.length) await logLatency(env, timed.map((f) => (f.reveal ? { ...f, form: '13F-HR/A' } : f)), Date.now());
@@ -3105,48 +3105,24 @@ export async function runEventPoll(env: Env, now: number): Promise<Record<string
 }
 
 // ---------------------------------------------------------------------------------------------
-// Triggering the gust data refresh (GitHub skips scheduled runs under load)
+// Requesting a curated data run from gene (GitHub disabled refcell/gust on Dec 4, 2026; its workflow is gone)
 
-const WORKFLOW_API = 'https://api.github.com/repos/refcell/gust/actions/workflows/copybook-data.yml';
-const DISPATCH_GAP_MS = 20 * 60_000;
+/** One request in KV ingest:req:<id> (one key each, so the two hosts' sync never merges a list). */
+export interface IngestRequest { id: string; scope: 'curated'; reason: string; accession: string | null; at: string }
+export const INGEST_REQ = 'ingest:req:';
 
 /**
- * Dispatches copybook-data.yml at most once per 20 minutes. A `curated` refresh (a curated filer
- * just filed) that can't go now is kept in KV dispatch:pending and retried every minute. Skips when
- * a run is already queued: the workflow's concurrency group would collapse it anyway. A scheduled
- * `full` refresh also skips while one is running.
+ * Queues a curated data run the minute a curated filer's 13F-HR is detected: KV ingest:req:<accession>, which reaches
+ * gene through the sync. gene's 1-minute timer reads GET /ops/ingest-requests on its own API, starts
+ * copybook-data@curated when the queue isn't empty, and acks the ids it read once that run succeeds. Full runs are
+ * gene's own timer, never queued here.
  */
-export async function dispatchRefresh(env: Env, scope: 'curated' | 'full', reason: string, now: number, accession?: string): Promise<string> {
-  const token = env.GITHUB_DISPATCH_TOKEN;
-  if (!token) return 'no token';
-  const pend = async () => {
-    if (scope === 'curated' && !(await env.DB.get('dispatch:pending'))) await env.DB.put('dispatch:pending', JSON.stringify({ reason, accession }));
-  };
-  if (now - Number((await env.DB.get('dispatch:last')) ?? 0) < DISPATCH_GAP_MS) {
-    await pend();
-    return 'spaced';
-  }
-  const gh = (path: string, init: RequestInit = {}) =>
-    fetch(`${WORKFLOW_API}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'Copybook-api' } });
-  for (const status of scope === 'full' ? ['queued', 'in_progress'] : ['queued']) {
-    const r = await gh(`/runs?status=${status}&per_page=1`);
-    if (r.ok && ((await r.json()) as { total_count?: number }).total_count) {
-      await pend();
-      return `skipped: run ${status}`;
-    }
-  }
-  const inputs = { scope, reason, ...(accession ? { accession } : {}) };
-  let res = await gh('/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs }) });
-  // Before the workflow declares its inputs, GitHub rejects them: a plain (full) dispatch still refreshes.
-  if (res.status === 422) res = await gh('/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main' }) });
-  if (res.status !== 204) {
-    console.log(`dispatch ${res.status}: ${await res.text()}`);
-    await pend();
-    return `error ${res.status}`;
-  }
-  await env.DB.put('dispatch:last', String(now));
-  if (scope === 'curated') await env.DB.delete('dispatch:pending');
-  return 'dispatched';
+export async function dispatchRefresh(env: Env, reason: string, now: number, accession?: string): Promise<string> {
+  const id = accession && /^\d{10}-\d{2}-\d{6}$/.test(accession) ? accession : String(now);
+  const req: IngestRequest = { id, scope: 'curated', reason, accession: accession ?? null, at: new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z') };
+  if (await env.DB.get(`${INGEST_REQ}${id}`)) return 'already queued';
+  await env.DB.put(`${INGEST_REQ}${id}`, JSON.stringify(req));
+  return `queued ${id}`;
 }
 
 /**
@@ -3309,15 +3285,6 @@ async function runMinute(env: Env, scheduledTime: number, mode: Mode, checkpoint
     if (queue.length) out.deferred_jobs = queue.map((j) => j.name);
     // The public latency.json: every 5 minutes on Cloudflare, every quiet minute on gene.
     if (!busy) await step('latency_json', () => import('./index').then((x) => x.publishLatency(env, scheduledTime, mode === 'slow' ? 300 : 60)));
-    // Every 3 hours, 10 minutes after gust's own cron: a full refresh only if that run didn't start.
-    if (minutes.some((x) => new Date(x).getUTCMinutes() === 33 && new Date(x).getUTCHours() % 3 === 0)) await step('dispatch', () => dispatchRefresh(env, 'full', 'scheduled by copybook-api', scheduledTime));
-    else if (env.GITHUB_DISPATCH_TOKEN) {
-      const pending = await env.DB.get('dispatch:pending');
-      if (pending) {
-        const p = JSON.parse(pending) as { reason: string; accession?: string };
-        await step('dispatch', () => dispatchRefresh(env, 'curated', p.reason, scheduledTime, p.accession));
-      }
-    }
   }
   if (minute) {
     // What the alert steps wrote is saved for the sync before anything else can be killed.
