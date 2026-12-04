@@ -30,6 +30,20 @@ function ingestKind(key: string): IngestKind | null {
   return SHARD_KEY.test(key) || INGEST_KEY.test(key) ? 'data' : null;
 }
 const INGEST_KEYS_ERROR = 'key must be h/{slug}/{YYYYQn}.json|.csv|.v1.json, h/{slug}/index.json, fb/{YYYYQn}/{cik10}.json, s/{issuer6}.json, hl/{issuer6}.json, hlc/{cusip9}.json, hq/{YYYYQn}/{issuer6}.json, hq/{YYYYQn}/index.json, v/{cik10}/{accession}.json, changes/{YYYYQn}.json, meta/builds.json or bulk/{YYYYQn}.csv.gz|.parquet';
+/** The paid history gene's data runs upload with the operator token: curated h/, every holder per issuer (hl/) and superseded books (v/). */
+const HISTORY_KEY = new RegExp(`${SHARD_KEY.source}|^hl\\/[0-9A-Z]{6}\\.json$|^v\\/\\d{10}\\/\\d{10}-\\d{2}-\\d{6}\\.json$`);
+/**
+ * A request that came through the quick tunnel or Funnel rather than straight to gene's port. server.mjs sets
+ * cf-connecting-ip from X-Forwarded-For (else the socket), passes X-Forwarded-For and Tailscale-* on, and marks tunnel
+ * and Funnel hosts with x-copybook-public-base; a direct local request has none of these and a loopback address.
+ */
+function viaTunnel(req: Request): boolean {
+  const ip = req.headers.get('cf-connecting-ip');
+  if (ip && !/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(ip)) return true;
+  let seen = false;
+  req.headers.forEach((_, k) => void (seen ||= ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-ray', 'x-copybook-public-base', 'x-copybook-host'].includes(k) || k.startsWith('tailscale-')));
+  return seen;
+}
 /** Null when the request's GitHub OIDC token is from a workflow allowed every kind of key in it, else why not. */
 async function ingestAuth(env: Env, req: Request, kinds: Set<IngestKind>): Promise<string | null> {
   const tok = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
@@ -1398,8 +1412,17 @@ export async function handleRequest(req: Request, env: Env): Promise<Response> {
     const kinds = parsed.map((o) => ingestKind(o.key));
     const good = parsed.filter((_, i) => kinds[i]);
     const refused = parsed.filter((_, i) => !kinds[i]).map((o) => o.key);
-    const why = await ingestAuth(env, req, new Set(kinds.filter((k): k is IngestKind => !!k)));
-    if (why) return json({ ok: false, error: why }, 401, {});
+    // gene's own data runs (since refcell/gust was disabled, Dec 4) upload paid history with the operator token, straight
+    // to gene's API: only h/ and hl/ keys, never on Cloudflare, never through the tunnel or Funnel (both reach gene from
+    // 127.0.0.1, so loopback alone proves nothing). r2-push mirrors what lands here to Cloudflare's copybook-history.
+    if (await isOperator(env, req)) {
+      if ((await import('./failover')).isCloudflare(env) || viaTunnel(req)) return json({ ok: false, error: "operator uploads are taken only on gene's local API, never through a tunnel" }, 403, {});
+      const outside = parsed.filter((o) => !HISTORY_KEY.test(o.key)).map((o) => o.key);
+      if (outside.length) return json({ ok: false, error: 'operator uploads take only h/{slug}/{YYYYQn}.json|.csv|.v1.json, h/{slug}/index.json, hl/{issuer6}.json and v/{cik10}/{accession}.json', refused: outside.slice(0, 20) }, 400, {});
+    } else {
+      const why = await ingestAuth(env, req, new Set(kinds.filter((k): k is IngestKind => !!k)));
+      if (why) return json({ ok: false, error: why }, 401, {});
+    }
     const head = buildMeta(req, null);
     const { sha256Hex, mirrorSoon } = await import('./download');
     // A few at a time: R2 writes are I/O, not CPU.

@@ -876,6 +876,18 @@ describe('copybook api', () => {
     const gz = new Uint8Array(await new Response(new Blob([tar([['hl/FFFFFF.json', big]])]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
     const tg = await handleRequest(new Request('https://api.test/ingest/bundle', { method: 'PUT', body: gz, headers: { authorization: `Bearer ${tok}`, 'content-encoding': 'gzip' } }), env);
     expect([tg.status, await tg.json(), new TextDecoder().decode(hist.m.get('hl/FFFFFF.json'))]).toMatchObject([200, { ok: true, written: 1 }, big]);
+    // gene's own runs: the operator token uploads h/ and hl/ straight to gene's port (server.mjs stamps loopback), and
+    // nothing else; through the tunnel or Funnel (a client IP, forwarding or Tailscale headers) or on Cloudflare, refused.
+    const opPut = (files: [string, string][], extra: Record<string, string> = {}, e: Env = env) =>
+      handleRequest(new Request('https://api.test/ingest/bundle', { method: 'PUT', body: tar(files), headers: { authorization: `Bearer ${env.HEALTH_TOKEN}`, 'cf-connecting-ip': '127.0.0.1', ...extra } }), e);
+    const hist2 = [['h/warren-buffett/2026Q3.json', '{"q":"op"}'], ['hl/GGGGGG.json', '{"op":1}'], ['v/0001067983/0000950123-26-000123.json', '{"v":1}']] as [string, string][];
+    for (const extra of <Record<string, string>[]>[{ 'cf-connecting-ip': '203.0.113.9' }, { 'x-forwarded-for': '203.0.113.9' }, { 'tailscale-funnel-request': '?1' }, { 'x-copybook-public-base': 'https://x.trycloudflare.com/copybook' }])
+      expect((await opPut(hist2, extra)).status).toBe(403);
+    expect((await opPut(hist2, {}, { ...env, MOVED_TO: 'https://gene.test/copybook/' } as Env)).status).toBe(403);
+    expect([hist.m.has('hl/GGGGGG.json'), hist.m.has('v/0001067983/0000950123-26-000123.json')]).toEqual([false, false]);
+    const bad = await opPut([...hist2, ['fb/2026Q3/0001067983.json', '{}']]);
+    expect([bad.status, (await bad.json()).refused, hist.m.has('hl/GGGGGG.json'), hist.m.has('v/0001067983/0000950123-26-000123.json')]).toEqual([400, ['fb/2026Q3/0001067983.json'], false, false]);
+    expect([(await opPut(hist2)).status, new TextDecoder().decode(hist.m.get('h/warren-buffett/2026Q3.json')), new TextDecoder().decode(hist.m.get('hl/GGGGGG.json')), new TextDecoder().decode(hist.m.get('v/0001067983/0000950123-26-000123.json'))]).toEqual([200, '{"q":"op"}', '{"op":1}', '{"v":1}']);
     // Single uploads are capped per minute (per location, in the Cache API): the 121st is refused before any work.
     const cache = new Map<string, string>();
     (globalThis as { caches?: unknown }).caches = { default: { match: async (k: string) => (cache.has(k) ? new Response(cache.get(k)) : undefined), put: async (k: string, r: Response) => void cache.set(k, await r.text()) } };
