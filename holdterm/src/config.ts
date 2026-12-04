@@ -1,6 +1,6 @@
-// Public SEC EDGAR data published by Copybook's ingest, read straight from its static hosts (GitHub Pages,
+// Public SEC EDGAR data published by Copybook's ingest, read straight from its static hosts (R2,
 // CORS open). Holdterm only reads it; src/data.ts keeps the roster and runs the data checks.
-export const DATA = 'https://refcell.github.io/gust/copybook/data/'
+export const DATA = 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/'
 // Stock pages derived from the same 13F books (d/stocks/{TICKER}.json, d/stocks.json).
 export const DERIVED = 'https://copybook.factordynamics.com/d/'
 export const SITE = 'https://holdterm.factordynamics.com'

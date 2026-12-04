@@ -1,7 +1,7 @@
 // Fails the build when Copybook's public data already carries a correction in src/corrections.json,
 // so a fix made upstream is never applied twice. Run before every build (npm run build does).
 import { readFileSync } from 'node:fs'
-const BASE = 'https://refcell.github.io/gust/copybook/data/'
+const BASE = 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/'
 const fixes = JSON.parse(readFileSync(new URL('../src/corrections.json', import.meta.url)))
 const errors = []
 for (const [slug, c] of Object.entries(fixes)) {

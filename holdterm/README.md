@@ -41,7 +41,7 @@ roster came from:
 ```bash
 SCREEN_ALL=/tmp/screen-all.json python3 -I scripts/screen.py DIR_Q DIR_PRIOR_Q DIR_TWO_YEARS_AGO PERIOD PRIOR_PERIOD OLD_PERIOD > scripts/universe.json
 node scripts/roster.mjs > /tmp/roster-new.json && cp /tmp/roster-new.json src/roster.json
-curl -sf https://refcell.github.io/gust/copybook/data/index.json -o /tmp/index.json
+curl -sf https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/index.json -o /tmp/index.json
 python3 -I scripts/not-followed.py /tmp/screen-all.json /tmp/index.json > src/not-followed.json
 npm run build
 ```

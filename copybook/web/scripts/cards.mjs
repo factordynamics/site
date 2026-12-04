@@ -16,7 +16,7 @@ import { buildCard, cardSvg, cut, dLabel, money, qLabel, qn, x } from '../src/li
 import { API, LATENCY_URL } from '../api.config.mjs'
 
 const out = process.argv[2] || 'dist'
-const base = process.argv[3] || process.env.VITE_DATA_BASE || 'https://refcell.github.io/gust/copybook/data/'
+const base = process.argv[3] || process.env.VITE_DATA_BASE || 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/'
 const SITE = process.env.VITE_SITE || 'https://copybook.factordynamics.com/'
 const read = async (f) =>
   base.startsWith('http') ? await getJson(base + f) : JSON.parse(readFileSync(join(base, f), 'utf8'))

@@ -8,7 +8,7 @@ import { API, API_DOCS_BASE, API_JSON_URL, LATENCY_URL } from './api.config.mjs'
 // Data is published by copybook/ingest to refcell/gust and read cross-origin (Pages sends CORS *).
 // COPYBOOK_BASE, VITE_SITE and VITE_DATA_BASE override these for another host.
 process.env.VITE_SITE ||= 'https://copybook.factordynamics.com/'
-process.env.VITE_DATA_BASE ||= 'https://refcell.github.io/gust/copybook/data/'
+process.env.VITE_DATA_BASE ||= 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/'
 process.env.VITE_API = API
 // The footer's build stamp: the commit this build came from.
 // The newest commit that changed the site (copybook/web), not main's head, which is often an API or ingest commit.

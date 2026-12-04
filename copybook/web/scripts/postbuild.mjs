@@ -11,7 +11,7 @@ import { API } from '../api.config.mjs'
 import { dueLead, investorTitle, seasonTitle, stockTitle } from '../src/lib/titles.mjs'
 
 const dist = new URL('../dist/', import.meta.url).pathname
-const src = process.argv[2] || 'https://refcell.github.io/gust/copybook/data/index.json'
+const src = process.argv[2] || 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/index.json'
 const index = renamed(src.startsWith('http') ? await getJson(src) : JSON.parse(readFileSync(src, 'utf8')))
 // Static content for crawlers and link previews that don't run JavaScript (prerendered into #root
 // below); a browser running the app replaces it, and never shows it in the meantime.

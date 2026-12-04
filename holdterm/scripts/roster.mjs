@@ -4,7 +4,7 @@
 // Rerun after each data set release and whenever new books are published, then commit the output.
 // Usage: node scripts/roster.mjs [data base URL] > src/roster.json
 import { readFileSync } from 'node:fs'
-const BASE = process.argv[2] || 'https://refcell.github.io/gust/copybook/data/'
+const BASE = process.argv[2] || 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/'
 const universe = JSON.parse(readFileSync(new URL('./universe.json', import.meta.url)))
 const index = await fetch(BASE + 'index.json').then((r) => r.json())
 const cik = (c) => String(c).padStart(10, '0')
