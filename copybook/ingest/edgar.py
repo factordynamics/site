@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -48,7 +49,11 @@ def _sleep():
 # SEC fair access (Nov 19): a 429 or 403 means EDGAR is refusing this IP and user agent, a block of about 10 minutes.
 # Retrying hard keeps it going, so a refusal pauses the whole process (1 minute, then the 10-minute block), halves
 # its request rate for the rest of the run, and gives up on the URL after REFUSED_TRIES; callers resume next run.
-REFUSED_PAUSE_S = (60, 600)
+REFUSED_PAUSE_S = tuple(float(x) for x in (os.environ.get("COPYBOOK_SEC_REFUSED_PAUSE_S") or "60,600").split(","))
+# gene (self-host, Dec 4): "600,600", at least 10 minutes after any 403 or 429; the wrapper also refuses to start a
+# run inside that window. REQUESTS counts every request this process sent (logged at exit, for run measurements).
+REQUESTS = [0]
+atexit.register(lambda: REQUESTS[0] and print(f"edgar: {REQUESTS[0]} SEC requests this run", flush=True))
 REFUSED_TRIES = 3
 _refusals = 0  # consecutive refusals across every URL; a success resets it
 
@@ -60,6 +65,7 @@ def get(url: str, retries: int = 5) -> bytes:
     refused = 0
     for attempt in range(retries):
         _sleep()
+        REQUESTS[0] += 1
         req = Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
         try:
             with urlopen(req, timeout=45) as resp:
