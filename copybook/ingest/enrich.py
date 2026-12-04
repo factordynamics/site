@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 from ingest.figi import load_cache
 from ingest.bulk import MAX_ROWS
 from ingest.parse import consensus_prices, in_dollars, unit_verdict
-from ingest.securities import UNCLASSIFIED
+from ingest.securities import UNCLASSIFIED, clean_name, uncut
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
@@ -29,11 +29,13 @@ SKIP = {"books.json", "universe.json", "filers.json", "alerts.json", "cusip_map.
 FIELDS = ("ticker", "display_name", "sector")
 
 
-def lookup(secs: dict, figi: dict, cusip: str) -> tuple:
+def lookup(secs: dict, figi: dict, cusip: str, issuer: str | None = None) -> tuple:
     s = secs.get(cusip)
     if s:
         return s["ticker"], s["name"], s["sector"]
-    return figi.get(cusip) or None, None, UNCLASSIFIED
+    # A CUSIP securities.json no longer lists (Discover 254709108 after Capital One took it over): the issuer name as
+    # filed, cleaned as securities.py names an issuer it finds no ticker for (lead, Dec 4: what members had, not null).
+    return figi.get(cusip) or None, clean_name(uncut(issuer), expand=True) if issuer else None, UNCLASSIFIED
 
 
 def walk(obj, secs: dict, figi: dict) -> bool:
@@ -47,16 +49,16 @@ def walk(obj, secs: dict, figi: dict) -> bool:
                     for r in obj["rows"]:
                         r.append(None)
                     changed = True
-            ci = cols.index("cusip")
+            ci, ii = cols.index("cusip"), cols.index("issuer") if "issuer" in cols else None
             idx = [cols.index(f) for f in FIELDS]
             for r in obj["rows"]:
-                for i, v in zip(idx, lookup(secs, figi, r[ci])):
+                for i, v in zip(idx, lookup(secs, figi, r[ci], r[ii] if ii is not None else None)):
                     if r[i] != v:
                         r[i] = v
                         changed = True
         cusip = obj.get("cusip")
         if isinstance(cusip, str) and ("ticker" in obj or "issuer" in obj):
-            for f, v in zip(FIELDS, lookup(secs, figi, cusip)):
+            for f, v in zip(FIELDS, lookup(secs, figi, cusip, obj.get("issuer"))):
                 if f not in obj or obj[f] != v:  # set when absent too: a cold row and a warm row carry the same keys
                     obj[f] = v
                     changed = True

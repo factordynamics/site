@@ -221,6 +221,22 @@ class ColdWarmTest(unittest.TestCase):
                 build.DATA, build.HIST = saved
 
 
+class EnrichNamesTest(unittest.TestCase):
+    def test_a_cusip_off_securities_json_is_named_from_its_issuer(self):
+        """Discover 254709108 left SEC's ticker list after Capital One took it over: its rows keep a name (lead, Dec 4),
+        from the issuer as filed, and every row carries the three label keys, as a warm row did."""
+        from ingest.enrich import walk
+        secs = {"14040H105": {"ticker": "COF", "name": "Capital One Financial", "sector": "Financials"}}
+        book = {"holdings": [row("254709108", 10, 1000) | {"issuer": "DISCOVER FINL SVCS"},
+                             row("14040H105", 5, 900) | {"issuer": "CAPITAL ONE FINL CORP"}],
+                "columns": ["cusip", "issuer", "value"], "rows": [["254709108", "DISCOVER FINL SVCS", 1000]]}
+        walk(book, secs, {})
+        disc, cof = book["holdings"]
+        self.assertEqual((disc["ticker"], disc["display_name"], disc["sector"]), (None, "Discover Financial Services", "Unclassified"))
+        self.assertEqual((cof["ticker"], cof["display_name"]), ("COF", "Capital One Financial"))
+        self.assertEqual(book["rows"][0][3:], [None, "Discover Financial Services", "Unclassified"])
+
+
 class PageHoldsTest(unittest.TestCase):
     def test_curated_page_takes_hl_holds(self):
         import tempfile
