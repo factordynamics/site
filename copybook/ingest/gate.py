@@ -11,6 +11,8 @@ into it, or over 1.5x its previous quarter after merging a NEW HOLDINGS amendmen
 book added on top of the original).
 
 Usage: python gate.py <data dir> [git revision, default HEAD]
+With COPYBOOK_GATE_BASELINE=<dir> the live files are read from that directory instead of git,
+and a baseline with no books fails the gate instead of passing it.
 """
 
 from __future__ import annotations
@@ -513,7 +515,12 @@ def main() -> int:
     top = subprocess.run(["git", "-C", str(data), "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     rel = data.resolve().relative_to(Path(top).resolve()).as_posix() if top else None
 
+    baseline = os.environ.get("COPYBOOK_GATE_BASELINE")  # a directory holding the published files, for hosts with no git copy
+
     def live(name: str):
+        if baseline:
+            p = Path(baseline) / name
+            return json.loads(p.read_text()) if p.exists() else None
         if not rel:
             return None
         r = subprocess.run(["git", "-C", top, "show", f"{rev}:{rel}/{name}"], capture_output=True, text=True)
@@ -524,6 +531,9 @@ def main() -> int:
         return json.loads(p.read_text()) if p.exists() else None
 
     before, after = books(live), books(new)
+    if not before and baseline:
+        print(f"::error::gate: COPYBOOK_GATE_BASELINE={baseline} has no published books to compare against; not publishing.")
+        return 1
     if not before:
         print("gate: no live data to compare against; pass")
         return 0
