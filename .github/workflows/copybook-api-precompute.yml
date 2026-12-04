@@ -23,6 +23,10 @@ concurrency:
   group: copybook-api-precompute
   cancel-in-progress: false
 
+env:
+  # The R2 data host (refcell/gust was disabled Dec 4, 2026). Four small reads per run.
+  COPYBOOK_DATA_URL: https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/
+
 jobs:
   precompute:
     runs-on: ubuntu-latest

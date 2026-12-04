@@ -51,8 +51,9 @@ CONTACT_EMAIL = "hello@factordynamics.com"
 API_URL = "https://copybook-api.factordynamics.workers.dev/"
 SYNC = "on"
 # bpc_... printed by scripts/stripe-setup.mjs (portal_configuration).
-# GitHub Actions OIDC workflow_ref allowed to PUT /ingest/.
-INGEST_WORKFLOW = "refcell/gust/.github/workflows/copybook-data.yml@refs/heads/main"
+# GitHub Actions OIDC workflow_ref allowed to PUT data keys to /ingest/: none since refcell/gust was disabled (Dec 4, 2026);
+# gene's own runs upload with the operator token. Empty refuses every OIDC data upload and /ingest/followed.json.
+INGEST_WORKFLOW = ""
 PAGES_WORKFLOW = "factordynamics/site/.github/workflows/copybook-pages.yml@refs/heads/main"
 PRECOMPUTE_WORKFLOW = "factordynamics/site/.github/workflows/copybook-api-precompute.yml@refs/heads/main"
 PORTAL_CONFIGURATION = "bpc_1UZHZgDSKGGzRqYZbvRwUas4"

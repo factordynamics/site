@@ -74,7 +74,7 @@ class MemR2 implements R2 {
   }
 }
 
-const SITE = 'https://refcell.github.io/gust/copybook/';
+const SITE = 'https://copybook.factordynamics.com/';
 const now = () => Math.floor(Date.now() / 1000);
 
 function sub(id: string, customer: string, status: string, interval = 'month', lookup_key = `copy_${interval}ly`) {
@@ -84,7 +84,7 @@ function sub(id: string, customer: string, status: string, interval = 'month', l
 let env: Env;
 let hist: MemR2;
 let stockPages: Record<string, unknown> = {};
-const WORKFLOW = 'refcell/gust/.github/workflows/copybook-data.yml@refs/heads/main';
+const WORKFLOW = 'factordynamics/site/.github/workflows/test-data.yml@refs/heads/main';
 let sent: { from?: string; to: string[]; subject: string; text: string; html?: string; reply_to?: string }[];
 let stripeObjects: Record<string, unknown>;
 let index: unknown;
@@ -184,7 +184,7 @@ beforeEach(async () => {
       return obj ? Response.json(obj) : Response.json({ error: { message: 'No such object' } }, { status: 404 });
     }
     if (url === 'https://token.actions.githubusercontent.com/.well-known/jwks') return Response.json(jwks);
-    if (url.startsWith('https://api.github.com/repos/refcell/gust/actions/workflows/copybook-data.yml')) {
+    if (url.startsWith('https://api.github.com/')) {
       gh.push({ method: init?.method ?? 'GET', url, body: init?.body ? String(init.body) : undefined });
       if (url.includes('/runs?status=queued')) return Response.json({ total_count: ghQueued });
       if (url.includes('/runs?')) return Response.json({ total_count: 0 });
@@ -258,7 +258,7 @@ function call(path: string, opts: { method?: string; body?: unknown; token?: str
     new Request(`https://api.test${path}`, {
       method: opts.method ?? (opts.body ? 'POST' : 'GET'),
       body: opts.body ? JSON.stringify(opts.body) : undefined,
-      headers: { origin: 'https://refcell.github.io', ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) },
+      headers: { origin: 'https://copybook.factordynamics.com', ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) },
     }),
     env,
   );
@@ -915,7 +915,7 @@ describe('copybook api', () => {
     stripeObjects['checkout/sessions/cs_test_f'] = { id: 'cs_test_f', status: 'complete', created: now(), subscription: 'sub_f', customer_details: { email: 'f@example.com' } };
     stripeObjects['subscriptions/sub_f'] = sub('sub_f', 'cus_f', 'active');
     const t = (await (await fullCheckout('cs_test_f')).json()).token;
-    const put = (b: unknown) => handleRequest(new Request('https://api.test/follows', { method: 'PUT', body: JSON.stringify(b), headers: { origin: 'https://refcell.github.io', authorization: `Bearer ${t}` } }), env);
+    const put = (b: unknown) => handleRequest(new Request('https://api.test/follows', { method: 'PUT', body: JSON.stringify(b), headers: { origin: 'https://copybook.factordynamics.com', authorization: `Bearer ${t}` } }), env);
 
     expect((await call('/follows')).status).toBe(401);
     await call('/alerts', { body: { alerts: ['warren-buffett'] }, token: t });
@@ -1086,9 +1086,9 @@ describe('copybook api', () => {
     // Every move in the member's names is named and tagged (here DHI, which the member owns).
     expect(mail.text).toContain('In your names: DHI new +$4K, 40 sh (you own)');
     // Buffett's filing has a public card; Loeb's doesn't yet, so it links the investor page.
-    expect(mail.text).toContain('Copybook: https://refcell.github.io/gust/copybook/f/0000950123-26-011111/');
+    expect(mail.text).toContain('Copybook: https://copybook.factordynamics.com/f/0000950123-26-011111/');
     expect(mail.html).toContain('>Filing card</a>');
-    expect(loeb.text).toContain('Copybook: https://refcell.github.io/gust/copybook/investors/dan-loeb');
+    expect(loeb.text).toContain('Copybook: https://copybook.factordynamics.com/investors/dan-loeb');
     expect(sent.find((m) => m.to[0] === 'watcher@example.com')!.text).toContain('Exited: BAC -$2K (9.1% of book) [watchlist]');
     const latency = JSON.parse((await env.DB.get('alerts:latency'))!);
     expect(latency.map((l: { slug: string }) => l.slug)).toEqual(['warren-buffett']);
@@ -1794,7 +1794,7 @@ describe('copybook api', () => {
     expect(sec.html).toContain('<h3 style="font-size:16px;margin:0 0 4px">Your follows</h3>');
     // The free welcome names what they followed and when it comes.
     sent = [];
-    await handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify({ email: 'copybook-test-follow@fldubai.com', follow: [{ kind: 'investor', id: 'seth-klarman' }] }), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': '7.7.7.7' } }), env);
+    await handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify({ email: 'copybook-test-follow@fldubai.com', follow: [{ kind: 'investor', id: 'seth-klarman' }] }), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '7.7.7.7' } }), env);
     expect(sent[0].text).toMatch(/^You follow Seth Klarman: the Q3 13F is expected Fri Nov 13, and its moves come in Friday's email\.\n/);
 
     // The budget for the Friday email (low priority), 200 of them. Weekday: Resend less 15 + 50 for alerts and account
@@ -1863,7 +1863,7 @@ describe('copybook api', () => {
     await env.DB.put('v1:filers', JSON.stringify([{ slug: 'richard-pzena', cik: '0001027796', name: 'Pzena Investment Management LLC', manager: 'Richard Pzena', featured: true, latest_quarter: '2026Q3', latest_report_date: '2026-09-30', latest_filing_date: '2026-10-30', latest_accession: '0001027796-26-000065' }]));
     // Nine real free signups (five follow Kahn, one Pzena) and two test signups.
     const signup = (email: string, i: number, follow: string) =>
-      handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify({ email, follow: [{ kind: 'investor', id: follow }] }), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': `8.8.${i}.1` } }), env);
+      handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify({ email, follow: [{ kind: 'investor', id: follow }] }), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': `8.8.${i}.1` } }), env);
     for (let i = 0; i < 9; i++) await signup(`reader${i}@reader.test`, i, i < 5 ? 'irving-kahn' : i === 6 ? 'richard-pzena' : 'seth-klarman');
     await signup('copybook-test-e2@fldubai.com', 20, 'irving-kahn');
     await signup('copybook-kahn-e2@fldubai.com', 21, 'irving-kahn');
@@ -1901,8 +1901,8 @@ describe('copybook api', () => {
     const text = k.get('text')!;
     // The date of the send; a Kahn follower's email opens on Kahn's filing (his 3 largest moves, not GONE, person and
     // fund, % of fund), one Copy line for every row, the speed line, then the trial button on the first screen.
-    const pricingUrl = 'https://refcell.github.io/gust/copybook/pricing/?from=e2&utm_source=email&utm_medium=email&utm_campaign=e2&utm_content=e2-paid&client_reference_id=email_e2-paid';
-    expect(text.startsWith(`13F deadline night, Monday, November 16.\n\nYour follows:\n  Irving Kahn (Kahn Brothers) filed its Q3 13F today: trimmed TRIM −$8.0M (1.0% of fund); added ADDS +$5.0M (0.6% of fund); new position in NEWB +$4.0M (0.5% of fund)\n    https://refcell.github.io/gust/copybook/f/0001039565-26-000005/?utm_source=email&utm_medium=email&utm_campaign=e2&utm_content=e2-follows\n\nGet each 13F as it's filed, with Copy · 14 days free · no card needed: ${pricingUrl}\n\n`)).toBe(true);
+    const pricingUrl = 'https://copybook.factordynamics.com/pricing/?from=e2&utm_source=email&utm_medium=email&utm_campaign=e2&utm_content=e2-paid&client_reference_id=email_e2-paid';
+    expect(text.startsWith(`13F deadline night, Monday, November 16.\n\nYour follows:\n  Irving Kahn (Kahn Brothers) filed its Q3 13F today: trimmed TRIM −$8.0M (1.0% of fund); added ADDS +$5.0M (0.6% of fund); new position in NEWB +$4.0M (0.5% of fund)\n    https://copybook.factordynamics.com/f/0001039565-26-000005/?utm_source=email&utm_medium=email&utm_campaign=e2&utm_content=e2-follows\n\nGet each 13F as it's filed, with Copy · 14 days free · no card needed: ${pricingUrl}\n\n`)).toBe(true);
     expect(text).not.toMatch(/median|minutes after/);
     expect(text).not.toContain('GONE');
     // No speed figures or clock times (the lead's rule for Email 2): the trial button follows the follows directly.
@@ -2511,7 +2511,7 @@ describe('copybook api', () => {
   });
 
   it('free signup: no card, a weekly of the top moves with card links and one unsubscribe, never alerts; source carried to the trial; trial emails and funnel counts', async () => {
-    const signup = (b: Record<string, unknown>, ip = '1.1.1.1') => handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': ip } }), env);
+    const signup = (b: Record<string, unknown>, ip = '1.1.1.1') => handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': ip } }), env);
     expect((await signup({ email: 'nope' })).status).toBe(400);
     expect(await (await signup({ email: 'bot@reader.test', website: 'http://spam' })).json()).toEqual({ ok: true });
     expect(await env.DB.get('email:bot@reader.test')).toBeNull();
@@ -2596,7 +2596,7 @@ describe('copybook api', () => {
     // Free investor follows cap at 10: one past it is never reported as added (Weitz and Hawkins were dropped silently).
     const nine = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map((x) => `fund-${x}`);
     for (const x of nine) expect((await call(`/follows/investors/${x}`, { method: 'POST', token: s.token })).status).toBe(200);
-    const signedIn = (b: Record<string, unknown>, ip: string) => handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': ip, authorization: `Bearer ${s.token}` } }), env);
+    const signedIn = (b: Record<string, unknown>, ip: string) => handleRequest(new Request('https://api.test/signup', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': ip, authorization: `Bearer ${s.token}` } }), env);
     sent = [];
     // A repeat (Ackman) next to a new follow past the cap: cap_reached, the dropped one named; signed in, no email.
     const capped = await (await signedIn({ email: 'reader@reader.test', follow: [{ kind: 'investor', id: 'bill-ackman' }, { kind: 'investor', id: 'wally-weitz' }] }, '5.5.5.5')).json();
@@ -2774,17 +2774,17 @@ describe('copybook api', () => {
     expect(f.by_utm).toMatchObject({ signups: { 'x|kahn-watch': 1 }, trials: { 'x|kahn-watch': 1 } });
     expect(f.by_source).not.toHaveProperty('utm:signups');
     // The site's page counts, by page, source and post; the ops view totals them by post.
-    const track = (b: Record<string, unknown>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': '9.9.9.9' } }), env);
+    const track = (b: Record<string, unknown>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '9.9.9.9' } }), env);
     for (const b of [{ kind: 'visit', page: '/investors/irving-kahn/', utm_source: 'x', utm_content: 'kahn-watch' }, { kind: 'visit', page: '/season/', utm_source: 'x', utm_content: 'seed-season' }, { kind: 'visit', page: '/season/', utm_source: 'x', utm_content: 'seed-season' }, { kind: 'trial_click', page: '/pricing/', utm_source: null }])
       expect(await (await track(b)).json()).toEqual({ ok: true, counted: true });
     // A load test's or our own check's calls (utm_source=opscheck) are kept apart: in no page, source, post or hour count.
     for (const kind of ['visit', 'signup_view']) await track({ kind, page: '/season/', utm_source: 'opscheck', utm_content: 'load' });
     // Marketing's headless renders (copybook-mkt-render) are ours too: counted apart, readable with ?ops=1.
-    await handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'visit', page: '/season/', utm_source: 'x', utm_content: 'seed-season' }), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': '9.9.9.7', 'user-agent': 'Mozilla/5.0 HeadlessChrome/131.0 copybook-mkt-render' } }), env);
+    await handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'visit', page: '/season/', utm_source: 'x', utm_content: 'seed-season' }), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '9.9.9.7', 'user-agent': 'Mozilla/5.0 HeadlessChrome/131.0 copybook-mkt-render' } }), env);
     const opsTrack = await (await handleRequest(new Request('https://api.test/ops/funnel?days=1&ops=1', { headers: { authorization: `Bearer ${env.HEALTH_TOKEN}` } }), env)).json();
     expect(Object.values(opsTrack.track)[0]).toMatchObject({ visit: { utm: { 'opscheck|load': 1, 'x|seed-season': 1 }, client: { bot: 2 } } });
     // Client class, never the User-Agent: a page's own fetch (Sec-Fetch-*) is a browser, an unfurler or a prefetch a bot.
-    const tr = (headers: Record<string, string>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'trial_click', page: '/pricing/' }), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': '9.9.9.8', ...headers } }), env);
+    const tr = (headers: Record<string, string>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'trial_click', page: '/pricing/' }), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '9.9.9.8', ...headers } }), env);
     const chrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
     await tr({ 'user-agent': chrome, 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'cross-site' });
     await tr({ 'user-agent': 'Twitterbot/1.0' });
@@ -2802,7 +2802,7 @@ describe('copybook api', () => {
     const hr = new Date().toISOString();
     expect(hourly[hr.slice(0, 10)][hr.slice(11, 13)]).toMatchObject({ visit: { 'x|seed-season': 2 }, signup_focus: { 'x|seed-season': 1 }, signup_submit: { 'x|seed-season': 1 } });
     // Search referrers, browser-class only: Google and Bing count, a bot from Google and a non-engine referrer don't.
-    const vis = (ref_host: string, headers: Record<string, string>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'visit', page: '/stocks/smh/', ref_host }), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': '9.9.9.6', ...headers } }), env);
+    const vis = (ref_host: string, headers: Record<string, string>) => handleRequest(new Request('https://api.test/track', { method: 'POST', body: JSON.stringify({ kind: 'visit', page: '/stocks/smh/', ref_host }), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '9.9.9.6', ...headers } }), env);
     const br = { 'user-agent': chrome, 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'cross-site' };
     for (const [host, hd] of [['www.google.co.uk', br], ['www.bing.com', br], ['www.google.com', { 'user-agent': 'Googlebot/2.1' }], ['news.ycombinator.com', br], ['notgoogle.example', br]] as const) await vis(host, hd);
     expect((await (await handleRequest(new Request('https://api.test/ops/funnel?days=1', { headers: { authorization: `Bearer ${env.HEALTH_TOKEN}` } }), env)).json()).track_by_search).toEqual({ visit: { google: 1, bing: 1 } });
@@ -4609,7 +4609,7 @@ describe('copybook api', () => {
     stripeObjects['subscriptions/sub_c'] = sub('sub_c', 'cus_c', 'active');
     const t = (await (await fullCheckout('cs_test_c')).json()).token;
     filers.push({ cik: '0001798849', name: 'Durable Capital Partners LP', slug: 'durable-capital-partners-lp-8849', ok: true, quarter: '2026Q2' }, { cik: '0001541617', name: 'Altimeter Capital Management, LP', slug: 'altimeter-capital-management-lp-1617', ok: true, quarter: '2026Q2' });
-    const req = (method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://refcell.github.io', authorization: `Bearer ${t}` } }), env);
+    const req = (method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://copybook.factordynamics.com', authorization: `Bearer ${t}` } }), env);
     // Two clicks in flight together, plus a settings save that doesn't touch investors.
     const rs = await Promise.all([req('POST', '/follows/durable-capital-partners-lp-8849'), req('POST', '/follows/altimeter-capital-management-lp-1617'), req('PUT', '/follows', { digest: true }), req('POST', '/follows/owned/cof')]);
     expect(rs.map((r) => r.status)).toEqual([200, 200, 200, 200]);
@@ -4758,7 +4758,7 @@ describe('copybook api', () => {
     };
     const copy = await session('chan');
     const pro = await session('hook', 'pro_monthly');
-    const req = (t: string, method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://refcell.github.io', authorization: `Bearer ${t}` } }), env);
+    const req = (t: string, method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://copybook.factordynamics.com', authorization: `Bearer ${t}` } }), env);
     const slack = 'https://hooks.slack.com/services/T000/B000/abcdefghijklmnop';
     const discord = 'https://discord.com/api/webhooks/123456789/abcdefghijklmnopqrstuvwxyz';
     for (const bad of [{ slack: 'https://evil.example.com/x' }, { discord: slack }, { telegram: { bot_token: 'x', chat_id: '1' } }, { webhook: 'https://hooks.example.com/cb' }]) {
@@ -4788,7 +4788,7 @@ describe('copybook api', () => {
     const feedUrls = (await (await req(copy, 'POST', '/channels/feed')).json()).channels.feed;
     expect(feedUrls.json_url).toMatch(/^https:\/\/api\.test\/feed\/[\w-]{30,}\.json$/);
     // Feed URLs live in readers: they never take the request's (possibly ephemeral) entry point.
-    const viaTunnel = await (await handleRequest(new Request('https://api.test/channels', { headers: { origin: 'https://refcell.github.io', authorization: `Bearer ${copy}`, 'x-copybook-public-base': 'https://solid-amanda-dir-fiction.trycloudflare.com/copybook' } }), env)).json();
+    const viaTunnel = await (await handleRequest(new Request('https://api.test/channels', { headers: { origin: 'https://copybook.factordynamics.com', authorization: `Bearer ${copy}`, 'x-copybook-public-base': 'https://solid-amanda-dir-fiction.trycloudflare.com/copybook' } }), env)).json();
     expect(viaTunnel.channels.feed.json_url).toBe(feedUrls.json_url);
     const hook = await (await req(pro, 'PUT', '/channels', { webhook: 'https://hooks.example.com/cb' })).json();
     const secret = hook.channels.webhook.secret as string;
@@ -4938,14 +4938,14 @@ describe('copybook api', () => {
     expect((await (await req(copy, 'POST', '/channels/test')).json()).results).toEqual({ feed: 'ok', email: '200' });
     items = (await (await handleRequest(new Request(feed2.json_url), env)).json()).items;
     // It links to the latest alert's page (the filing's card or the investor), not the home page.
-    expect([items[0].title, items[0].url === items[1].url, items[0].url === 'https://refcell.github.io/gust/copybook/']).toEqual(['Copybook test', true, false]);
+    expect([items[0].title, items[0].url === items[1].url, items[0].url === 'https://copybook.factordynamics.com/']).toEqual(['Copybook test', true, false]);
   });
 
   it("Telegram contract, against the Bot API's documented responses (getMe, getUpdates, sendMessage; 401, 403, 400): Save, a blocked bot, and alerts as valid Telegram HTML", async () => {
     stripeObjects['checkout/sessions/cs_test_tgc'] = { id: 'cs_test_tgc', status: 'complete', created: now(), subscription: 'sub_tgc', customer_details: { email: 'tgc@example.com' } };
     stripeObjects['subscriptions/sub_tgc'] = sub('sub_tgc', 'cus_tgc', 'active');
     const t = (await (await fullCheckout('cs_test_tgc')).json()).token as string;
-    const req = (method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://refcell.github.io', authorization: `Bearer ${t}` } }), env);
+    const req = (method: string, path: string, b?: unknown) => handleRequest(new Request(`https://api.test${path}`, { method, body: b ? JSON.stringify(b) : undefined, headers: { origin: 'https://copybook.factordynamics.com', authorization: `Bearer ${t}` } }), env);
     const TOKEN = '123456789:AAbbccddeeffgghhiijjkkllmmnnoopp';
     // Response bodies as https://core.telegram.org/bots/api documents them.
     const me = { ok: true, result: { id: 123456789, is_bot: true, first_name: 'Copybook alerts', username: 'copybook_alerts_test_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false } };
@@ -5195,7 +5195,7 @@ describe('copybook api', () => {
   });
 
   it('fund requests: public, validated, honeypot, rate-limited, stored and acknowledged; /latency reports the season without replays', async () => {
-    const post = (b: unknown, ip = '1.2.3.4') => handleRequest(new Request('https://api.test/fund-request', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://refcell.github.io', 'cf-connecting-ip': ip } }), env);
+    const post = (b: unknown, ip = '1.2.3.4') => handleRequest(new Request('https://api.test/fund-request', { method: 'POST', body: JSON.stringify(b), headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': ip } }), env);
     const ok = { topic: 'fund', name: 'Pat', email: 'Pat@Fund.example', fund: 'Pat Capital', seats: 5, invoice: true, plan_interval: 'yearly', message: 'Annual please', page: '/pricing/' };
     for (const bad of [{ ...ok, email: 'nope' }, { ...ok, topic: 'sales' }, { ...ok, seats: 0 }, { ...ok, seats: 2.5 }, { ...ok, invoice: 'yes' }]) expect((await post(bad)).status).toBe(400);
     const r = await post(ok);
@@ -6226,7 +6226,7 @@ describe('copybook api', () => {
       return orig(u, init);
     });
     const trialSub = (card: boolean) => ({ ...sub('sub_trial', 'trial', 'trialing'), trial_end: trialEnd, ...(card ? { default_payment_method: 'pm_1' } : {}), items: { data: [{ id: 'si_trial', price: { id: 'price_copy_monthly', lookup_key: 'copy_monthly', recurring: { interval: 'month' } } }] } });
-    const yearly = async () => (await (await handleRequest(new Request('https://api.test/yearly', { method: 'POST', headers: { authorization: `Bearer ${await signToken(env.SESSION_SECRET, 'session', 'trial', 3600)}`, origin: 'https://refcell.github.io' } }), env)).json()).url as string;
+    const yearly = async () => (await (await handleRequest(new Request('https://api.test/yearly', { method: 'POST', headers: { authorization: `Bearer ${await signToken(env.SESSION_SECRET, 'session', 'trial', 3600)}`, origin: 'https://copybook.factordynamics.com' } }), env)).json()).url as string;
     const keepGet = async () => (await handleRequest(new Request(keep.replace('https://copybook-api.factordynamics.workers.dev/', 'https://api.test/')), env)).headers.get('location') ?? '';
     // 1. No card: the email link and POST /yearly both open the add-a-card choice on yearly; nothing changes at Stripe.
     stripeObjects['subscriptions/sub_trial'] = trialSub(false);

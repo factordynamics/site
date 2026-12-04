@@ -11,7 +11,7 @@
 // COPYBOOK_DRY_RUN=1 writes the files to ./pre instead of uploading.
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-const DATA = process.env.COPYBOOK_DATA_URL ?? 'https://refcell.github.io/gust/copybook/data/';
+const DATA = process.env.COPYBOOK_DATA_URL ?? 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/';
 const API = (process.env.COPYBOOK_API ?? 'https://gene.tail70ba3.ts.net/copybook').replace(/\/+$/, '');
 const UA = 'Copybook copybook@factordynamics.com';
 

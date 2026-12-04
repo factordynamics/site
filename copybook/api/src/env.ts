@@ -29,13 +29,13 @@ export interface Env {
   DB: KV;
   /** Private bucket for paid data: h/{slug}/{quarter}.json|.csv, fb/{quarter}/{cik}.json full books, hl/{issuer}.json (and older s/{issuer}.json) holders, bulk/{quarter}.csv.gz exports. */
   HIST: R2;
-  /** GitHub Actions OIDC identity allowed to upload history, e.g. refcell/gust/.github/workflows/copybook-data.yml@refs/heads/main */
+  /** GitHub Actions OIDC workflow_ref allowed to upload data keys; empty (since refcell/gust was disabled, Dec 4) refuses them all. */
   INGEST_WORKFLOW: string;
   /** The site's Pages workflow, allowed to upload the full Flow lists (flow/full.json). */
   PAGES_WORKFLOW?: string;
   /** The API's own precompute workflow, allowed to upload pre/ lookup files. */
   PRECOMPUTE_WORKFLOW?: string;
-  /** Site root, e.g. https://refcell.github.io/gust/copybook/ (trailing slash). */
+  /** Site root, e.g. https://copybook.factordynamics.com/ (trailing slash). */
   SITE_URL: string;
   /** Where {slug}-history.json and alerts.json live. */
   DATA_URL: string;
