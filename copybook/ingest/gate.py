@@ -12,12 +12,15 @@ book added on top of the original).
 
 Usage: python gate.py <data dir> [git revision, default HEAD]
 With COPYBOOK_GATE_BASELINE=<dir> the live files are read from that directory instead of git,
-and a baseline with no books fails the gate instead of passing it.
+and a baseline with no books fails the gate instead of passing it. With COPYBOOK_GATE_KEYS=<file>
+(key_shares() of the published data) a field the published files carry that the new data drops
+fails it; every run writes its own key sets to <data dir>/.gate-keys.json for the next.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -37,6 +40,79 @@ BOOK_COVER_MAX, BOOK_JUMP_MAX, BOOK_MEDIAN_MAX = 1.5, 1.5, 1.6  # book_totals: m
 WEIGHT_TOL = 0.001  # pct_of_book over equity rows sums to 1 within this
 NO_PUBLISH = "Nothing is published: the live data stays."
 GATES: list[dict] = []  # data/gates.json (public /data-quality/): every gate this run, its rule and its result
+
+
+KEYS_MIN_SHARE, KEYS_DROP, KEYS_SAMPLE = 0.9, 0.05, 400  # field_presence: see key_shares()
+
+
+def file_type(rel: str) -> str | None:
+    """The kind of published file a path is, for field_presence: history, index, f, h_index, h_quarter, or top (a
+    fund page, or any other top-level file under its own name: key_shares reads which)."""
+    if rel.startswith("f/"):
+        return "f" if rel.endswith(".json") else None
+    if rel.startswith("h/"):
+        return "h_index" if rel.endswith("/index.json") else "h_quarter" if re.fullmatch(r"h/[^/]+/\d{4}Q\d\.json", rel) else None
+    if "/" in rel or rel.startswith(".") or not rel.endswith(".json"):
+        return None
+    if rel == "index.json" or rel.endswith("-history.json"):
+        return "index" if rel == "index.json" else "history"
+    return "top"
+
+
+def key_shares(data: Path) -> dict:
+    """{type: {"objects": {path: n}, "keys": {path.key: n}}}: how many objects at each path carry each key, over every
+    top-level file (fund pages as one type, any other file under its own name) and up to KEYS_SAMPLE files of each other
+    type (every nth, by name). Lists read as [], and a map over 200 keys (books.json's slugs) as *. A key on at least
+    KEYS_MIN_SHARE of its objects in the reference that loses more than KEYS_DROP of that share fails the gate (Dec 4:
+    gene's cold run wrote 355 pages without long_value, h/ index previews without change fields, 9% of rows without
+    display_name)."""
+    def walk(o, path: str, depth: int, acc: dict) -> None:
+        if isinstance(o, list):
+            for v in o:
+                walk(v, path + "[]", depth, acc)
+        elif isinstance(o, dict) and depth < 5:
+            acc["objects"][path] = acc["objects"].get(path, 0) + 1
+            many = len(o) > 200
+            for k, v in o.items():
+                kp = f"{path}.{'*' if many else k}"
+                if not many:
+                    acc["keys"][kp] = acc["keys"].get(kp, 0) + 1
+                walk(v, kp, depth + 1, acc)
+
+    by: dict[str, list[str]] = {}
+    for p in sorted(data.rglob("*.json")):
+        rel = p.relative_to(data).as_posix()
+        if (t := file_type(rel)):
+            by.setdefault(t, []).append(rel)
+    out: dict = {}
+    for t, rels in by.items():
+        for rel in rels if t == "top" else rels[::max(1, -(-len(rels) // KEYS_SAMPLE))]:
+            try:
+                o = json.loads((data / rel).read_text())
+            except (OSError, ValueError):
+                continue
+            kind = t if t != "top" else "page" if isinstance(o, dict) and "slug" in o and "holdings" in o else rel
+            walk(o, "", 0, out.setdefault(kind, {"objects": {}, "keys": {}}))
+    return out
+
+
+def lost_keys(ref: dict, new: dict) -> list[str]:
+    """Keys the reference carries on at least KEYS_MIN_SHARE of their objects whose share in the new data dropped by
+    more than KEYS_DROP (paths with fewer than 10 objects in the new data are not judged)."""
+    lost = []
+    for t, r in ref.items():
+        n = new.get(t)
+        if not n:
+            continue
+        for kp, c in r["keys"].items():
+            parent = kp.rsplit(".", 1)[0]
+            share = c / r["objects"][parent]
+            if share < KEYS_MIN_SHARE or n["objects"].get(parent, 0) < 10:
+                continue
+            got = n["keys"].get(kp, 0) / n["objects"][parent]
+            if got < share - KEYS_DROP:
+                lost.append(f"{t} {kp} {share:.0%} -> {got:.0%}")
+    return lost
 
 
 def gate(gid: str, name: str, fails_when: str, stays_live: str, failed, detail=None) -> bool:
@@ -705,6 +781,18 @@ def main() -> int:
         print(f"::error::gate: holder index refused ({len(r.get('rows') or [])} class_sum_mismatch rows, "
               f"{len(r.get('top100') or [])} in top-100 stocks): {r.get('rows', [])[:5]}", flush=True)
         failed = True
+    shares = key_shares(data)
+    (data / ".gate-keys.json").write_text(json.dumps(shares, separators=(",", ":")) + "\n")  # the next run's reference
+    keys_ref = os.environ.get("COPYBOOK_GATE_KEYS")
+    ref = read_json(Path(keys_ref)) if keys_ref else None
+    lost = ["no reference key sets at " + keys_ref] if keys_ref and not ref else lost_keys(ref, shares) if ref else []
+    gate("field_presence", "Fields present", f"A field on at least {KEYS_MIN_SHARE:.0%} of a kind of file's objects in "
+         f"the published data is on {KEYS_DROP:.0%} fewer of them.", NO_PUBLISH, lost, "; ".join(lost[:20]))
+    if lost:
+        print(f"::error::gate: fields dropped against the published data: {'; '.join(lost[:40])}; not publishing.", flush=True)
+        failed = True
+    elif ref:
+        print(f"gate: field presence kept on {sum(len(v['keys']) for v in shares.values())} key paths", flush=True)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (data / "gates.json").write_text(json.dumps({
         "generated": now, "build": (new("build.json") or {}).get("build_id"),
