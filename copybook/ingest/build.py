@@ -130,6 +130,10 @@ def security_ticker(cusip: str) -> str | None:
     return ticker_for(cusip) or _SEC_TICKERS.get(cusip)
 
 
+WRITTEN = ("long_value", "mislabeled_amendment", "total_value_counted", "equity_value_counted",
+           "prev_quarter_status", "prev_quarter_accession", "prev_quarter_note")  # latest_fields(): never from the cache
+
+
 def cached_quarters() -> dict[str, dict]:
     """Previously loaded filings by accession, so unchanged quarters are not refetched."""
     out: dict[str, dict] = {}
@@ -143,8 +147,12 @@ def cached_quarters() -> dict[str, dict]:
         # A combined book (combined_with) is two filers' books summed: never reuse it as the filing itself.
         if q.get("accession") and not q.get("truncated") and not q.get("combined_with") \
                 and (q.get("format") or 0) >= MIN_CACHE_FORMAT:
-            # Drop what write_history derives (prior-quarter fields, exits): a cached quarter is the filing only.
-            for k in ("slug", "manager", "cik", "prev_quarter", "prev_combined_with", "exited"):
+            # Drop what write_history derives (prior-quarter fields, exits, totals) and what a fund's copy of its reporter's
+            # book adds (notice fields, status): a cached quarter is the filing only, as a cold fetch returns it. Several
+            # h/ files share one filing key (Pershing Square Inc.'s 2026Q3 is also bill-ackman's), and a reporter read back
+            # from its fund's copy said it was reported by itself (Dec 4).
+            for k in ("slug", "manager", "cik", "prev_quarter", "prev_combined_with", "exited", *WRITTEN,
+                      "status", "notice_accession", "notice_filing_date", "notice_note", "reported_by"):
                 q.pop(k, None)
             # hl/'s page holds (hold_page) are reapplied from page_holds.json each run, never kept from the cache:
             # a row read back with held_reason and weight 0 showed its trade beside a hold (JPM 2026Q3, Nov 21).
@@ -571,7 +579,8 @@ def load_period(cik: str, group: list, cache: dict) -> dict | None:
         stale = True
     if key in cache and not stale:
         q = fix_cached(cache[key])
-        return original_disclosure(cik, q, base, group, cache) | {"filings": mark_refiled(trail, q.get("refiled") or [])}
+        refiled = q.get("refiled") or refiled_from(q.get("filings") or [])
+        return original_disclosure(cik, q, base, group, cache) | {"filings": mark_refiled(trail, refiled)}
     loaded = load_filing(cik, base)
     while loaded is None and additions:
         # A placeholder base (Norges Bank's Q1/Q3 13F-HRs omit the table under confidential treatment): the first
@@ -690,6 +699,17 @@ def is_refiled_book(base: dict, extras: list[dict], x: dict) -> bool:
     ratio = (x.get("total_value") or 0) / (book.get("total_value") or 1)
     # Same total and nothing new (Check Capital 2026Q2 A#2 re-filed its 53 positions consolidated as 17).
     return 0.8 <= ratio <= 1.25 and (len(new) >= 0.5 * len(keys) or len(keys & new) >= 0.8 * len(new))
+
+
+def refiled_from(trail: list[dict]) -> list[dict]:
+    """mark_refiled's list read back from a cached quarter's marked trail: h/ keeps the trail, not the list, so a warm
+    run marked nothing and every re-filed book's trail read base/addition again (Brookfield 2025Q1, JPMorgan 2025Q3)."""
+    last = next((f for f in trail if f.get("role") == "base" and f.get("mislabeled_amendment")), None)
+    if not last:
+        return []
+    sup = [f for f in trail if f.get("role") == "superseded"]
+    return [{"accession": f["accession"], "replaces": []} for f in sup if f.get("mislabeled_amendment")] + \
+        [{"accession": last["accession"], "replaces": [f["accession"] for f in sup if not f.get("mislabeled_amendment")]}]
 
 
 def mark_refiled(trail: list[dict], refiled: list[dict]) -> list[dict]:
@@ -2032,7 +2052,8 @@ def write_history(m: dict) -> None:
             if not path.exists() or path.read_text() != text:
                 path.write_text(text)
         url = f"h/{m['slug']}/{name}"
-        index.append(meta | {"holdings_url": url, "csv_url": url[:-5] + ".csv", "top_holdings": q["holdings"][:TOP_ROWS]})
+        # This run's rows, not q's: a cached quarter's rows carried last run's change fields and a fetched one had none.
+        index.append(meta | {"holdings_url": url, "csv_url": url[:-5] + ".csv", "top_holdings": body["holdings"][:TOP_ROWS]})
     keep.add("index.json")
     for old in folder.glob("*.json"):
         if old.name not in keep:
@@ -2226,12 +2247,35 @@ def coverage_counts(managers: list[dict]) -> dict:
     }
 
 
+def latest_fields(m: dict) -> dict:
+    """The latest quarter's WRITTEN fields for the page and index entry, as write_history writes them to h/. A warm run
+    used to read them back from h/ and a cold run (no h/) left them out (Dec 4: 355 pages without long_value)."""
+    hist = m.get("history") or []
+    if not hist:
+        return {}
+    q, note = hist[0], prior_note(m, 0)
+    tvc, evc = counted([compact_row(h) for h in with_prior_note(with_changes(q, baseline(m, 0)), note)])
+    return {"long_value": round(sum(h["value"] for h in q["holdings"] if not h.get("put_call"))),
+            "mislabeled_amendment": any(f.get("mislabeled_amendment") for f in q.get("filings") or []),
+            "total_value_counted": tvc, "equity_value_counted": evc, **note}
+
+
+def settle(m: dict) -> dict:
+    """The manager's latest-quarter fields as one source, whether its quarters were fetched or read back from h/."""
+    m.pop("refiled", None)  # write_history keeps it out of h/: a cold page had it, a warm page never did
+    for k in WRITTEN:
+        m.pop(k, None)
+    m.update(latest_fields(m))
+    return m
+
+
 def write_json(payload: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     slim_managers = []
     for m in payload["managers"]:
         if not m.get("ok"):
             continue
+        settle(m)
         entry = {
             k: v
             for k, v in m.items()

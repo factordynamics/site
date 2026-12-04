@@ -160,6 +160,66 @@ class QuarterCsvTest(unittest.TestCase):
         self.assertEqual(lines[3], "")
 
 
+class ColdWarmTest(unittest.TestCase):
+    def test_a_book_read_back_from_h_builds_the_page_a_fetched_book_did(self):
+        """gene's first run had no h/ cache (Dec 4): its pages lacked long_value and the counted totals, carried
+        `refiled`, and its h/ index previews had no change fields. A warm run must write what a cold run writes."""
+        import copy
+        import tempfile
+        from pathlib import Path
+        saved = build.DATA, build.HIST
+        with tempfile.TemporaryDirectory() as tmp:
+            build.DATA, build.HIST = Path(tmp), Path(tmp) / "h"
+            try:
+                def quarter(q, rd, acc, rows, **kw):
+                    q = {"quarter": q, "report_date": rd, "accession": acc, "filing_key": acc, "format": build.CACHE_FORMAT,
+                         "filing_date": rd, "total_value": sum(r["value"] for r in rows), "holdings": rows, "unit_fix": 1.0, **kw}
+                    build.apply_weights(q)  # as load_filing returns it
+                    return q
+                trail = [{"accession": "B1", "form": "13F-HR", "filing_date": "2026-11-14", "role": "base"},
+                         {"accession": "B2", "form": "13F-HR/A", "filing_date": "2026-11-20", "role": "addition"}]
+                refiled = [{"accession": "B2", "replaces": ["B1"], "replaced_total": 300, "total": 330}]
+                q2 = quarter("2026Q3", "2026-09-30", "B2", [row("A", 12, 120), row("C", 5, 200), row("A", 1, 10, "Call")],
+                             refiled=refiled, filings=build.mark_refiled(copy.deepcopy(trail), refiled))
+                q1 = quarter("2026Q2", "2026-06-30", "A1", [row("A", 10, 100), row("B", 3, 30)],
+                             filings=[{"accession": "A1", "form": "13F-HR", "filing_date": "2026-08-14", "role": "base"}])
+                def manager(hist):
+                    return {"cik": "0000000001", "slug": "f", "manager": "F", "name": "F", "ok": True,
+                            **{k: v for k, v in hist[0].items() if k != "holdings"}, "holdings": hist[0]["holdings"],
+                            "history": [{k: q[k] for k in q if k != "holdings"} | {"holdings": q["holdings"]} for q in hist],
+                            "history_quarters": [q["quarter"] for q in hist], "skipped_quarters": []}
+
+                def built(m):
+                    page = build.manager_json(build.settle(m))
+                    build.write_history(m)
+                    return page, json.loads((build.HIST / "f" / "index.json").read_text())
+
+                cold_page, cold_index = built(manager([copy.deepcopy(q2) | {"status": "filed"}, copy.deepcopy(q1) | {"status": "filed"}]))
+                # The fund's copy of a reporter's book shares its filing key and adds notice fields (Pershing, Dec 4).
+                (build.HIST / "g").mkdir()
+                (build.HIST / "g" / "2026Q2.json").write_text(json.dumps(
+                    quarter("2026Q2", "2026-06-30", "A1", [row("A", 10, 100), row("B", 3, 30)], status="notice",
+                            notice_accession="N1", reported_by={"cik": "0000000001", "name": "F"}, filings=q1["filings"])))
+                (build.HIST / "f" / "2026Q2.json").unlink()  # the fund's copy is the one read back
+                cache = build.cached_quarters()
+                warm = [build.fix_cached(cache[k]) for k in ("B2", "A1")]
+                warm[0]["filings"] = build.mark_refiled(copy.deepcopy(trail), build.refiled_from(warm[0]["filings"]))
+                warm_page, warm_index = built(manager([q | {"status": "filed"} for q in warm]))
+
+                self.maxDiff = None
+                self.assertEqual(warm_page, cold_page)
+                self.assertEqual(warm_index, cold_index)
+                self.assertNotIn("refiled", cold_page)
+                self.assertNotIn("reported_by", warm_page)
+                self.assertEqual((cold_page["long_value"], cold_page["mislabeled_amendment"], cold_page["total_value_counted"]),
+                                 (320, True, 330))
+                self.assertEqual([f["role"] for f in warm_page["filings"]], ["superseded", "base"])
+                top = cold_index["history"][0]["top_holdings"][0]
+                self.assertEqual((top["cusip"], top["change"], top["prev_shares"]), ("A", "added", 10))
+            finally:
+                build.DATA, build.HIST = saved
+
+
 class PageHoldsTest(unittest.TestCase):
     def test_curated_page_takes_hl_holds(self):
         import tempfile

@@ -57,7 +57,7 @@ def walk(obj, secs: dict, figi: dict) -> bool:
         cusip = obj.get("cusip")
         if isinstance(cusip, str) and ("ticker" in obj or "issuer" in obj):
             for f, v in zip(FIELDS, lookup(secs, figi, cusip)):
-                if obj.get(f) != v:
+                if f not in obj or obj[f] != v:  # set when absent too: a cold row and a warm row carry the same keys
                     obj[f] = v
                     changed = True
         for v in obj.values():
