@@ -1156,6 +1156,47 @@ def _px(h: dict) -> float | None:
 BAND_LO, BAND_HI = 0.8, 1.25  # the options band; a misfiled line merges only within it of the matched CUSIP's median
 
 
+SEC_LISTS: dict[str, dict] = {}  # quarter -> {cusip: (status, title, issuer)}: SEC's Official List of 13(f) Securities
+SEC_LIST_DIR = DATA / "13flist"  # one file per quarter, fetched once (never published: outside the public allowlist)
+FETCH_LISTS = [False]  # main() fetches a quarter's list it has no file for; tests and dry runs read only what is stored
+# Lists not to rely on: SEC's 13flist2025q3-txt.txt is byte-identical to 13flist2025q1.txt (checked Dec 4).
+UNVERIFIED_LISTS = {"2025Q3"}
+LINK_LOG: list[dict] = []  # misfiled-CUSIP links made this run and the rule that made each (dry runs read it)
+
+
+def sec_list(quarter: str) -> dict:
+    if quarter in UNVERIFIED_LISTS:
+        return {}
+    if quarter not in SEC_LISTS:
+        path = SEC_LIST_DIR / f"{quarter}.json"
+        if path.exists():
+            SEC_LISTS[quarter] = {c: tuple(v) for c, v in json.loads(path.read_text()).items()}
+        elif FETCH_LISTS[0]:
+            from ingest.moves import sec_13f_lists
+            got = sec_13f_lists([quarter]).get(quarter)
+            if got:
+                SEC_LIST_DIR.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(got, separators=(",", ":")) + "\n")
+            SEC_LISTS[quarter] = got or {}
+        else:
+            SEC_LISTS[quarter] = {}
+    return SEC_LISTS[quarter]
+
+
+def listed_title(title: str | None, cusip: str, quarter: str | None) -> str | None:
+    """cusip's title on SEC's 13(f) list for quarter or the one before when a filed title matches it (the list cuts
+    titles to 16 characters), else None."""
+    from ingest.datasets import prev_quarter
+    norm = lambda t: re.sub(r"[^A-Z0-9]+", " ", (t or "").upper()).strip()
+    filed = norm(title)
+    for q in (quarter, prev_quarter(quarter) if quarter else None):
+        row = sec_list(q).get(cusip) if q else None
+        listed = norm(row[1]) if row else ""
+        if filed and listed and (filed == listed or (len(listed) >= 14 and filed.startswith(listed))):
+            return row[1]
+    return None
+
+
 def mistyped(h: dict, quarter: str | None, other: str) -> bool:
     """The line prices at the other CUSIP's cross-filer median (within 1.5x) and not at its own (or its own has none)."""
     px, own, oth = _px(h), consensus().get((quarter or "", h["cusip"])), consensus().get((quarter or "", other))
@@ -1359,9 +1400,32 @@ def with_changes(latest: dict, prev: dict | None) -> list[dict]:
             if not (px and m and BAND_LO <= px / m <= BAND_HI):  # outside the band: never compared, both held
                 different |= {k, pk}
                 continue
+            # And only when (a) SEC's 13(f) list ties the misfiled line to the other CUSIP: its filed title is that
+            # CUSIP's listed title in the line's quarter or the one before (Citadel 2026Q1 "WEITZ MULTISECTO" is
+            # 664925807), or (b) the line is over 1.5x off its own CUSIP's cross-filer median, under the same issuer
+            # prefix (by_new pairs only those): Mizuho ORCL 2026Q2, filed as the Series D preferred 68389X204 (median
+            # $44.95) at the common's $146.55. A price alone, with no median of its own, no longer links: FinQ Dollar
+            # AI 88634W504 and Dana Ltd Vol 88634W306 are two live funds, so exited plus new (lead, Dec 4).
+            own = consensus().get((q_line or "", line["cusip"]))
+            # Either line can be the misfiled one, and the list says which: Citadel filed Weitz under PeakShares'
+            # code in 2025Q4, while the price check points at the 2026Q1 line (807 had no Q1 median). The listed
+            # line keeps its code; the other is read as it.
+            listed_old = listed_title(p_.get("title"), k[0], q_from)
+            listed = listed_old or listed_title(h_.get("title"), pk[0], q_to)
+            if listed:
+                basis = "sec_13f_list"
+                line, q_line, other = (p_, q_from, k[0]) if listed_old else (h_, q_to, pk[0])
+                px, m = _px(line), consensus().get((q_line or "", other)) or m
+            elif own and px and abs(math.log(px / own)) >= math.log(1.5) and line["cusip"][:6] == other[:6]:
+                basis = "off_own_median"
+            else:
+                continue
             renamed[k] = pk
+            LINK_LOG.append({"quarter": q_to, "cusip": k[0], "prev_cusip": pk[0], "put_call": k[1] or None, "basis": basis,
+                             "value": h_.get("value") or 0, "prev_value": p_.get("value") or 0})
             mismatch[k] = {"cusip": k[0], "prev_cusip": pk[0], "mistyped": line["cusip"],
-                           "filed_price": round(px, 4), "reference_price": round(m, 4)}
+                           "filed_price": round(px, 4), "reference_price": round(m, 4), "basis": basis,
+                           **({"listed_title": listed} if listed else {"own_price": round(own, 4)})}
         elif priced_at_own(h_, q_to) and priced_at_own(p_, q_from):
             switch |= {k, pk}
 
@@ -2473,6 +2537,7 @@ def share_reporter_books(payload: dict) -> None:
 def main() -> int:
     import time
     t = [time.monotonic()]
+    FETCH_LISTS[0] = True  # SEC's 13(f) list for a quarter a misfiled-CUSIP link needs, once (link rule, Dec 4)
 
     def lap(step: str) -> None:  # step timings for the curated-cycle plan (Nov 18); log only
         now = time.monotonic()

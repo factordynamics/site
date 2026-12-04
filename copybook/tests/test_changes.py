@@ -1081,6 +1081,10 @@ class DebtPairTest(unittest.TestCase):
                "00971T101": (118.21, 106.35), "92939U106": (116.77, 100.78), "682189105": (94.54, 76.87)}
         for c, (q2, q3) in med.items():
             build.CONSENSUS.update({("2026Q2", c): q2, ("2026Q3", c): q3})
+        # Each misfiled code has its own cross-filer median far from the line (the Series D preferred at $44.95, notes
+        # near par per unit), so the link rule's (b) merges them (lead, Dec 4).
+        build.CONSENSUS.update({("2026Q2", c): px for c, px in {"68389X204": 44.95, "86800UAD6": 1.08, "842587DZ7": 1.01,
+                                                               "00971TAN1": 1.21, "92939UAP1": 1.02, "682189AU9": 0.97}.items()})
         try:
             r = lambda c, t, sh, v: {"issuer": c, "title": t, "cusip": c, "ticker": None, "value": v, "shares": sh,
                                      "put_call": None, "shares_type": "SH", "weight": 0}
@@ -1112,6 +1116,34 @@ class DebtPairTest(unittest.TestCase):
         finally:
             build.CONSENSUS.clear()
 
+    def test_a_misfiled_code_links_only_through_the_13f_list_or_its_own_median(self):
+        """Link rule (lead, Dec 4), from SEC's 13(f) lists and Citadel's filings: 2025Q4 "WEITZ MULTISECTO" filed
+        under PeakShares RMR's 664925864 is 664925807 (listed so), one position; 2026Q2 FinQ Dollar AI 88634W504 and
+        2026Q3 Dana Ltd Vol 88634W306 are two live funds with no median of their own: exited plus new."""
+        from ingest import build
+        r = lambda c, t, sh, v: {"issuer": "TR", "title": t, "cusip": c, "ticker": None, "value": v, "shares": sh,
+                                 "put_call": None, "shares_type": "SH", "weight": 0}
+        build.SEC_LISTS.update({
+            "2025Q4": {"664925807": ("", "WEITZ MULTISECTO", "NORTHERN LTS FD TR II"),
+                       "664925864": ("", "PEAKSHARES RMR", "NORTHERN LTS FD TR II")},
+            "2026Q1": {"664925807": ("", "WEITZ MULTISECTO", "NORTHERN LTS FD TR II")},
+            "2026Q2": {"88634W504": ("", "FINQ DLR AI ETF", "TIDAL TRUST I"), "88634W306": ("", "DANA LTD VOL ETF", "TIDAL TRUST I")},
+            "2026Q3": {"88634W504": ("", "FINQ DLR AI ETF", "TIDAL TRUST I"), "88634W306": ("", "DANA LTD VOL ETF", "TIDAL TRUST I")}})
+        build.CONSENSUS.update({("2025Q4", "664925807"): 24.1, ("2026Q1", "664925864"): 23.41, ("2026Q3", "88634W306"): 24.905,
+                                ("2026Q2", "88634W306"): 25.025})
+        try:
+            weitz = build.with_changes({"quarter": "2026Q1", "holdings": [r("664925807", "WEITZ MULTISECTO", 55840, 1393487)]},
+                                       {"quarter": "2025Q4", "holdings": [r("664925864", "WEITZ MULTISECTO", 12380, 298000)]})
+            self.assertEqual([(x["cusip"], x["change"], x["prev_shares"], x["cusip_pair"]) for x in weitz],
+                             [("664925807", "added", 12380, "merged_misfiled")])
+            dana = build.with_changes({"quarter": "2026Q3", "holdings": [r("88634W306", "DANA LTD VOL ETF", 34398, 856682)]},
+                                      {"quarter": "2026Q2", "holdings": [r("88634W504", "FINQ DLR AI ETF", 8167, 236680)]})
+            self.assertEqual([(x["cusip"], x["change"], x.get("cusip_pair")) for x in dana],
+                             [("88634W306", "new", None), ("88634W504", "exited", None)])
+        finally:
+            build.CONSENSUS.clear()
+            build.SEC_LISTS.clear()
+
     def test_misfiled_merge_keeps_its_marker_through_the_cached_book(self):
         # Mizuho Securities USA (EDGAR): Q1 0001062993-26-002466 holds the commons; Q2/A 0001062993-26-003864 files them
         # under sibling codes (ORCL 68389X204 ...); Q3 0001062993-26-006147 under the commons again. Each run reads the
@@ -1126,6 +1158,10 @@ class DebtPairTest(unittest.TestCase):
                "682189105": (61.92, 94.54, 76.87)}
         for c, px in med.items():
             build.CONSENSUS.update({(q, c): v for q, v in zip(("2026Q1", "2026Q2", "2026Q3"), px)})
+        # Each misfiled code has its own cross-filer median far from the line (the Series D preferred at $44.95, notes
+        # near par per unit), so the link rule's (b) merges them (lead, Dec 4).
+        build.CONSENSUS.update({("2026Q2", c): px for c, px in {"68389X204": 44.95, "86800UAD6": 1.08, "842587DZ7": 1.01,
+                                                               "00971TAN1": 1.21, "92939UAP1": 1.02, "682189AU9": 0.97}.items()})
         r = lambda c, sh, v, st="SH": {"issuer": c, "title": "COM", "cusip": c, "ticker": None, "value": v, "shares": sh,
                                        "put_call": None, "shares_type": st, "weight": 0}
         q1 = [r("00971T101", 8697, 998850), r("682189AU9", 4323000, 4193310, "PRN"), r("682189105", 23820, 1474934),

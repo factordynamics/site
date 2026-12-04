@@ -1698,6 +1698,7 @@ def main() -> int:
     if "--schema-stale" in sys.argv:  # 1 when the published hl/ was written by an older row shape
         print(int((read(DATA / "hl" / "index.json") or {}).get("schema") != HL_SCHEMA))
         return 0
+    build.FETCH_LISTS[0] = True  # SEC 13(f) lists for misfiled-CUSIP links (build.listed_title), once per quarter
     build.SPLITS.clear()
     build.SPLITS.update(sp.table())
     for m in (read(DATA / "index.json") or {}).get("managers") or []:
