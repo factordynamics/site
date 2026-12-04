@@ -3,7 +3,7 @@ import { checkIndex, FILER_TYPES, STOCK_ALERT_TYPES } from '../src/contract';
 
 // The live index the Worker and gene read (wrangler.toml DATA_URL). Run by gene's deployer (vitest) and by
 // scripts/bootcheck.sh before every push and Worker deploy, so a renamed field blocks the release.
-const INDEX = 'https://refcell.github.io/gust/copybook/data/index.json';
+const INDEX = 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/index.json';
 
 const row = (o: Record<string, unknown> = {}) => ({ ok: true, slug: 'a-fund', cik: '0001067983', type: 'hedge_fund', featured: false, form: '13F-HR', accession: '0000950123-26-000001', report_date: '2026-09-30', filing_date: '2026-11-10', ...o });
 
