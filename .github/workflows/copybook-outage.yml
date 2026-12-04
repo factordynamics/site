@@ -1,0 +1,63 @@
+name: Copybook Pages (data outage)
+
+# While the data host (VITE_DATA_BASE) is unreachable, the normal build (copybook-pages.yml) can't run. This deploys
+# the last good site with a dated notice on every page (scripts/outage-banner.mjs) and fetches nothing from the data
+# host. The base is the last successful copybook-pages.yml build; once its artifact expires (1 day), this workflow's
+# own last artifact (kept 7 days). The next successful normal deploy replaces it and the notice goes away.
+on:
+  workflow_dispatch:
+    inputs:
+      notice:
+        description: Notice text shown at the top of every page
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: copybook-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: copybook/web/scripts
+      - name: Last good site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          base=
+          for wf in copybook-pages.yml copybook-outage.yml; do
+            for id in $(gh run list -R "$REPO" --workflow "$wf" --status success --limit 5 --json databaseId -q '.[].databaseId'); do
+              if gh run download "$id" -R "$REPO" -n github-pages -D "$RUNNER_TEMP/a" 2>/dev/null; then base="$wf run $id"; break 2; fi
+            done
+          done
+          [ -n "$base" ] || { echo "::error::No site artifact left to deploy from"; exit 1; }
+          echo "::notice::Base: $base"
+          mkdir -p site && tar -xf "$RUNNER_TEMP/a/artifact.tar" -C site
+          grep -o 'copybook-build" content="[0-9a-f]*' site/index.html || true
+      - run: node copybook/web/scripts/outage-banner.mjs site "${NOTICE}"
+        env:
+          NOTICE: ${{ inputs.notice }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 7
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
