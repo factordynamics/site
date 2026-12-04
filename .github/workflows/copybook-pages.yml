@@ -2,22 +2,15 @@ name: Copybook Pages
 
 # Builds copybook/web for https://copybook.factordynamics.com/ and deploys it with GitHub Pages.
 # Data is read cross-origin from the R2 data host (refcell/gust was blocked Dec 4, 2026).
-# The schedule is what keeps the site fresh (no cross-repo dispatch token): every 10 minutes in each
-# filing season's last two and a half weeks (the 1st to the 17th of Feb, May, Aug and Nov, which covers
-# every deadline, Feb 16 2027 included), hourly otherwise. The build derives the season tracker, recap,
-# flow and stock pages (d/) from the data host, and writes titles and share cards. The 10-minute runs
-# skip the build when the published data hasn't changed since the live deploy. GitHub may start
-# scheduled runs a few minutes late.
+# copybook-site-keepalive.yml dispatches it at most once an hour, only when the data host's index.json is
+# newer than the live site's. It has no schedule of its own. A dispatched run without force_data
+# also skips the build when the data hasn't changed since the live deploy. Pushes always build.
 on:
   push:
     branches: [main]
     paths:
       - "copybook/web/**"
       - ".github/workflows/copybook-pages.yml"
-  schedule:
-    - cron: "*/10 * 1-17 2,5,8,11 *"
-    - cron: "5 * 18-31 * *"
-    - cron: "5 * 1-17 1,3,4,6,7,9,10,12 *"
   workflow_dispatch:
     inputs:
       force_data:
@@ -45,7 +38,7 @@ env:
   FREEZE_DAYS: "2026-11-12 2026-11-13 2026-11-16"
 
 jobs:
-  # 10-minute runs only: compare the data's generated_at with the one the live site was built from.
+  # Dispatched runs (not pushes, not force_data): compare the data's generated_at with the live site's.
   fresh:
     runs-on: ubuntu-latest
     outputs:
@@ -53,7 +46,7 @@ jobs:
     steps:
       - id: cmp
         run: |
-          if [ "${{ github.event.schedule }}" != "*/10 * 1-17 2,5,8,11 *" ]; then exit 0; fi
+          if [ "${{ github.event_name }}" = push ] || [ "${{ inputs.force_data }}" = true ]; then exit 0; fi
           data=$(curl -fsS "${VITE_DATA_BASE}index.json?t=$(date +%s)" | jq -r .generated_at || true)
           live=$(curl -fsS "${VITE_SITE}d/coverage.json?t=$(date +%s)" | jq -r .generated_at || true)
           echo "data ${data}, live ${live}"

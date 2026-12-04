@@ -1,47 +1,43 @@
 name: Copybook site keepalive
 
-# GitHub's scheduler drops most of copybook-pages.yml's 10-minute runs (four ran on Nov 10), so the
-# site lagged the data by hours. Like refcell/gust's copybook-keepalive.yml, this uses GITHUB_TOKEN
-# alone (workflow_dispatch is the documented exception it may trigger): one job loops for about
-# 5 hours and every 5 minutes dispatches a Pages build when gust has a data commit
-# newer than the start of the last successful site build and no Pages run is
-# queued or running, then dispatches its successor. The concurrency group keeps one chain; the
-# cron restarts it if it dies.
+# Rebuilds the site when the R2 data host has published new data. Once an hour it reads one file,
+# data/index.json, and dispatches copybook-pages.yml only when its generated_at is newer than the one
+# the live site was built from (d/coverage.json, served by GitHub Pages, not R2), no Pages run is
+# queued or running, and no Pages run started in the last hour. It never dispatches itself: the old
+# version looped every 5 minutes and, once refcell/gust was blocked on Dec 4, read gh's error body as
+# a newer data date and rebuilt the site every cycle.
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "41 * * * *"
 
 concurrency:
   group: copybook-site-keepalive
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   actions: write
 
 jobs:
-  loop:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 345
+    timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      DATA: https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/index.json
+      LIVE: https://copybook.factordynamics.com/d/coverage.json
     steps:
-      - name: Rebuild the site within 10 minutes of new data
+      - name: Dispatch a Pages build if the data is newer than the live site
         run: |
-          start=$SECONDS
-          while [ $((SECONDS - start)) -lt 18000 ]; do
-            # Newest data commit in gust against the start of the last successful site build. (index.json's
-            # generated_at alone misses a full run that publishes all-filer files on a newer curated snapshot.)
-            data=$(gh api "repos/refcell/gust/commits?path=public/copybook/data&per_page=1" -q '.[0].commit.committer.date' || true)
-            built=$(gh run list --workflow copybook-pages.yml -L 20 --json conclusion,createdAt -q '[.[] | select(.conclusion == "success")][0].createdAt' || true)
-            busy=$(gh run list --workflow copybook-pages.yml -L 10 --json status -q '[.[] | select(.status != "completed")] | length' || echo 1)
-            if [ -n "$data" ] && [[ "$data" > "${built:-0}" ]] && [ "${busy:-1}" = 0 ]; then
-              echo "$(date -u +%T) data commit $data, last build $built: dispatch"
-              gh workflow run copybook-pages.yml --ref main || echo "::warning::dispatch failed"
-            else
-              echo "$(date -u +%T) data commit $data, last build $built, pages runs going $busy: skip"
-            fi
-            sleep 300
-          done
-          gh workflow run copybook-site-keepalive.yml --ref main
+          iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+          data=$(curl -fsS --max-time 20 "$DATA" | jq -r .generated_at) || data=
+          live=$(curl -fsS --max-time 20 "$LIVE?t=$(date +%s)" | jq -r .generated_at) || live=
+          last=$(gh run list --workflow copybook-pages.yml -L 1 --json createdAt -q '.[0].createdAt') || last=
+          busy=$(gh run list --workflow copybook-pages.yml -L 10 --json status -q '[.[] | select(.status != "completed")] | length') || busy=1
+          echo "data $data, live $live, last Pages run $last, Pages runs going $busy"
+          if ! [[ "$data" =~ $iso && "$live" =~ $iso ]]; then echo "::warning::unreadable generated_at; skip"; exit 0; fi
+          if ! [[ "$data" > "$live" ]]; then echo "live site is current; skip"; exit 0; fi
+          if [ "$busy" != 0 ]; then echo "a Pages run is going; skip"; exit 0; fi
+          if [[ "$last" =~ $iso ]] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 3600 ]; then echo "a Pages run started within the hour; skip"; exit 0; fi
+          gh workflow run copybook-pages.yml --ref main
