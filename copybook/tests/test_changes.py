@@ -190,9 +190,10 @@ class ColdWarmTest(unittest.TestCase):
                             "history_quarters": [q["quarter"] for q in hist], "skipped_quarters": []}
 
                 def built(m):
-                    page = build.manager_json(build.settle(m))
+                    top = build.settle(m)[:8]  # index.json's preview rows
+                    page = build.manager_json(m)
                     build.write_history(m)
-                    return page, json.loads((build.HIST / "f" / "index.json").read_text())
+                    return page | {"top": top}, json.loads((build.HIST / "f" / "index.json").read_text())
 
                 cold_page, cold_index = built(manager([copy.deepcopy(q2) | {"status": "filed"}, copy.deepcopy(q1) | {"status": "filed"}]))
                 # The fund's copy of a reporter's book shares its filing key and adds notice fields (Pershing, Dec 4).

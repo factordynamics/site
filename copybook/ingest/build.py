@@ -2247,26 +2247,30 @@ def coverage_counts(managers: list[dict]) -> dict:
     }
 
 
-def latest_fields(m: dict) -> dict:
-    """The latest quarter's WRITTEN fields for the page and index entry, as write_history writes them to h/. A warm run
-    used to read them back from h/ and a cold run (no h/) left them out (Dec 4: 355 pages without long_value)."""
+def latest_fields(m: dict) -> tuple[dict, list[dict]]:
+    """The latest quarter's WRITTEN fields for the page and index entry, as write_history writes them to h/, and its
+    rows as h/ holds them. A warm run used to read both back from h/ and a cold run (no h/) left them out (Dec 4: 355
+    pages without long_value, index.json previews without change fields)."""
     hist = m.get("history") or []
     if not hist:
-        return {}
+        return {}, []
     q, note = hist[0], prior_note(m, 0)
-    tvc, evc = counted([compact_row(h) for h in with_prior_note(with_changes(q, baseline(m, 0)), note)])
+    rows = [compact_row(h) for h in with_prior_note(with_changes(q, baseline(m, 0)), note)]
+    tvc, evc = counted(rows)
     return {"long_value": round(sum(h["value"] for h in q["holdings"] if not h.get("put_call"))),
             "mislabeled_amendment": any(f.get("mislabeled_amendment") for f in q.get("filings") or []),
-            "total_value_counted": tvc, "equity_value_counted": evc, **note}
+            "total_value_counted": tvc, "equity_value_counted": evc, **note}, [r for r in rows if r["change"] != "exited"]
 
 
-def settle(m: dict) -> dict:
-    """The manager's latest-quarter fields as one source, whether its quarters were fetched or read back from h/."""
+def settle(m: dict) -> list[dict]:
+    """The manager's latest-quarter fields as one source, whether its quarters were fetched or read back from h/.
+    Returns the latest quarter's rows with their changes (index.json's preview)."""
     m.pop("refiled", None)  # write_history keeps it out of h/: a cold page had it, a warm page never did
     for k in WRITTEN:
         m.pop(k, None)
-    m.update(latest_fields(m))
-    return m
+    fields, rows = latest_fields(m)
+    m.update(fields)
+    return rows
 
 
 def write_json(payload: dict) -> None:
@@ -2275,7 +2279,7 @@ def write_json(payload: dict) -> None:
     for m in payload["managers"]:
         if not m.get("ok"):
             continue
-        settle(m)
+        rows = settle(m)
         entry = {
             k: v
             for k, v in m.items()
@@ -2292,7 +2296,7 @@ def write_json(payload: dict) -> None:
         # Every filing behind the latest book (original, amendments, superseded), so /f/{accession} finds the fund.
         entry["filing_accessions"] = [f["accession"] for f in m.get("filings") or [] if f.get("accession")]
         if m.get("ok"):
-            entry["top"] = [{k: h[k] for k in TOP_FIELDS if k in h} for h in m["holdings"][:8]]
+            entry["top"] = [{k: h[k] for k in TOP_FIELDS if k in h} for h in (rows or m["holdings"])[:8]]
         slim_managers.append(entry)
     (DATA / "index.json").write_text(
         json.dumps(
