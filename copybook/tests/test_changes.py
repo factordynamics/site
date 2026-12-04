@@ -1140,6 +1140,25 @@ class DebtPairTest(unittest.TestCase):
                                       {"quarter": "2026Q2", "holdings": [r("88634W504", "FINQ DLR AI ETF", 8167, 236680)]})
             self.assertEqual([(x["cusip"], x["change"], x.get("cusip_pair")) for x in dana],
                              [("88634W306", "new", None), ("88634W504", "exited", None)])
+            # Mizuho 2026Q2/A filed SMCI's common as the 2.25% note 86800UAD6 (no share median of its own) at the
+            # common's $29.33: unlisted_or_debt. JPM's 2026Q2 "COMMON" line under the listed unit G6004G126 at class A's
+            # $10.88 stays apart: a listed unit is a security of its own (lead, Nov 11 and Dec 4).
+            build.SEC_LISTS.update({
+                "2026Q1": {"86800UAD6": ("", "NOTE", "SUPER MICRO COMPUTER INC"), "86800U302": ("", "COM NEW", "SUPER MICRO COMPUTER INC"),
+                           "G6004G126": ("", "UNIT 06/10/2029", "SPAC"), "G6004G100": ("", "SHS CL A", "SPAC")},
+                "2026Q2": {"86800UAD6": ("", "NOTE", "SUPER MICRO COMPUTER INC"), "86800U302": ("", "COM NEW", "SUPER MICRO COMPUTER INC"),
+                           "G6004G126": ("", "UNIT 06/10/2029", "SPAC"), "G6004G100": ("", "SHS CL A", "SPAC")}})
+            build.CONSENSUS.update({("2026Q2", "86800U302"): 29.33, ("2026Q1", "86800U302"): 22.77,
+                                    ("2026Q2", "G6004G100"): 10.88, ("2026Q1", "G6004G100"): 10.77})
+            smci = build.with_changes({"quarter": "2026Q2", "holdings": [r("86800UAD6", "NOTE 2.250% 7/1", 44001, 1290549)]},
+                                      {"quarter": "2026Q1", "holdings": [r("86800U302", "COM NEW", 30418, 692618)]})
+            self.assertEqual([(x["cusip"], x["change"], x["cusip_pair"]) for x in smci],
+                             [("86800U302", "added", "merged_misfiled")])
+            self.assertEqual(build.LINK_LOG[-1]["basis"], "unlisted_or_debt")
+            spac = build.with_changes({"quarter": "2026Q2", "holdings": [r("G6004G126", "COMMON", 100000, 1088000)]},
+                                      {"quarter": "2026Q1", "holdings": [r("G6004G100", "SHS CL A", 90000, 969300)]})
+            self.assertEqual(sorted((x["cusip"], x["change"], x.get("cusip_pair")) for x in spac),
+                             [("G6004G100", "exited", None), ("G6004G126", "new", None)])
         finally:
             build.CONSENSUS.clear()
             build.SEC_LISTS.clear()

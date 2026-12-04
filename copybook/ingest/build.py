@@ -1197,6 +1197,29 @@ def listed_title(title: str | None, cusip: str, quarter: str | None) -> str | No
     return None
 
 
+def _lists(quarter: str | None) -> list[dict]:
+    from ingest.datasets import prev_quarter
+    return [x for x in (sec_list(quarter), sec_list(prev_quarter(quarter))) if x] if quarter else []
+
+
+def unlisted_or_debt(line: dict, quarter: str | None) -> bool:
+    """A debt issue (debt CUSIP, listed as a note or bond, or a title with a coupon), or a code on neither the quarter's
+    13(f) list nor the one before (only when the quarter's list is read: an unverified list proves nothing)."""
+    c, lists = line["cusip"], _lists(quarter)
+    listed = [x[c] for x in lists if c in x]
+    if debt_cusip(c) or any(re.search(r"\b(NOTE|NOTES|BOND|BONDS|DEB)\b", d[1].upper()) for d in listed) \
+            or re.search(r"\d+(\.\d+)?\s*%", line.get("title") or ""):
+        return True
+    return bool(quarter and sec_list(quarter)) and not listed
+
+
+def listed_share(cusip: str, quarter: str | None) -> bool:
+    """On the quarter's (or the previous) 13(f) list as a share security: not a unit, right, warrant or option."""
+    from ingest.moves import NOT_SHARE
+    rows = [x[cusip] for x in _lists(quarter) if cusip in x]
+    return bool(rows) and not any(NOT_SHARE.search(r[1].upper()) or r[1].upper().strip() in ("CALL", "PUT") for r in rows)
+
+
 def mistyped(h: dict, quarter: str | None, other: str) -> bool:
     """The line prices at the other CUSIP's cross-filer median (within 1.5x) and not at its own (or its own has none)."""
     px, own, oth = _px(h), consensus().get((quarter or "", h["cusip"])), consensus().get((quarter or "", other))
@@ -1418,6 +1441,12 @@ def with_changes(latest: dict, prev: dict | None) -> list[dict]:
                 px, m = _px(line), consensus().get((q_line or "", other)) or m
             elif own and px and abs(math.log(px / own)) >= math.log(1.5) and line["cusip"][:6] == other[:6]:
                 basis = "off_own_median"
+            elif not own and line["cusip"][:6] == other[:6] and unlisted_or_debt(line, q_line) \
+                    and listed_share(other, q_line):
+                # (b) widened (lead, Dec 4): a code with no median of its own that is a note (Mizuho SMCI 86800UAD6
+                # "NOTE 2.250%" at the common's $29.33) or on no 13(f) list (Marshall Wace 002120301), in band with a
+                # listed share class of the same issuer. A listed unit (JPM G6004G126) or another listed fund never.
+                basis = "unlisted_or_debt"
             else:
                 continue
             renamed[k] = pk
@@ -1425,7 +1454,7 @@ def with_changes(latest: dict, prev: dict | None) -> list[dict]:
                              "value": h_.get("value") or 0, "prev_value": p_.get("value") or 0})
             mismatch[k] = {"cusip": k[0], "prev_cusip": pk[0], "mistyped": line["cusip"],
                            "filed_price": round(px, 4), "reference_price": round(m, 4), "basis": basis,
-                           **({"listed_title": listed} if listed else {"own_price": round(own, 4)})}
+                           **({"listed_title": listed} if listed else {"own_price": round(own, 4)} if own else {})}
         elif priced_at_own(h_, q_to) and priced_at_own(p_, q_from):
             switch |= {k, pk}
 
