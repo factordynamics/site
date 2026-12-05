@@ -282,6 +282,8 @@ list.sort((a, b) => b.h - a.h || b.v - a.v)
       superinvestors: c?.superinvestors ?? SUPER_TOTAL,
       ...(c?.definitions ? { definitions: c.definitions } : {}),
       generated_at: index.generated_at,
+      // Moves only when the data changes (generated_at moves every sweep); the keepalive compares it.
+      ...(index.content_changed_at ? { content_changed_at: index.content_changed_at } : {}),
     }),
   )
 }

@@ -30,13 +30,20 @@ jobs:
     steps:
       - name: Dispatch a Pages build if the data is newer than the live site
         run: |
-          iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
-          data=$(curl -fsS --max-time 20 "$DATA" | jq -r .generated_at) || data=
-          live=$(curl -fsS --max-time 20 "$LIVE?t=$(date +%s)" | jq -r .generated_at) || live=
+          iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$'
+          # content_changed_at moves only when the data changes; generated_at moves on every sweep.
+          # Compare content_changed_at when both sides carry it, generated_at otherwise.
+          d=$(curl -fsS --max-time 20 "$DATA" || true)
+          l=$(curl -fsS --max-time 20 "$LIVE?t=$(date +%s)" || true)
+          key=generated_at
+          if [ -n "$(jq -r '.content_changed_at // empty' <<< "$d" 2>/dev/null)" ] && [ -n "$(jq -r '.content_changed_at // empty' <<< "$l" 2>/dev/null)" ]; then key=content_changed_at; fi
+          data=$(jq -r ".$key // empty" <<< "$d" 2>/dev/null || true)
+          live=$(jq -r ".$key // empty" <<< "$l" 2>/dev/null || true)
+          echo "comparing $key"
           last=$(gh run list --workflow copybook-pages.yml -L 1 --json createdAt -q '.[0].createdAt') || last=
           busy=$(gh run list --workflow copybook-pages.yml -L 10 --json status -q '[.[] | select(.status != "completed")] | length') || busy=1
           echo "data $data, live $live, last Pages run $last, Pages runs going $busy"
-          if ! [[ "$data" =~ $iso && "$live" =~ $iso ]]; then echo "::warning::unreadable generated_at; skip"; exit 0; fi
+          if ! [[ "$data" =~ $iso && "$live" =~ $iso ]]; then echo "::warning::unreadable $key; skip"; exit 0; fi
           if ! [[ "$data" > "$live" ]]; then echo "live site is current; skip"; exit 0; fi
           if [ "$busy" != 0 ]; then echo "a Pages run is going; skip"; exit 0; fi
           if [[ "$last" =~ $iso ]] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 3600 ]; then echo "a Pages run started within the hour; skip"; exit 0; fi
