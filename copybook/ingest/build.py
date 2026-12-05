@@ -2036,7 +2036,9 @@ def write_history(m: dict) -> None:
         rows = [compact_row(h) for h in with_prior_note(with_changes(q, prev), note)]
         tvc, evc = counted(rows)
         reweight(rows, evc)
-        meta |= {"total_value_counted": tvc, "equity_value_counted": evc}
+        # The prior note in the index rows too (Norges Bank 2026Q2, 2025Q4: confidential_omitted): a warm run used to
+        # read it back from h/ into meta, and cached_quarters() no longer does (Dec 5).
+        meta |= {"total_value_counted": tvc, "equity_value_counted": evc, **note}
         # `holdings` stays the filed book; positions sold out since the prior quarter go in `exited`.
         body = {
             "slug": m["slug"], "manager": m["manager"], "cik": m["cik"], **meta,

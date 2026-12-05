@@ -115,6 +115,24 @@ def lost_keys(ref: dict, new: dict) -> list[str]:
     return lost
 
 
+def history_keys_lost(live, data: Path) -> list[str]:
+    """Keys a published {slug}-history.json row carries that the new row for the same quarter and the same accession
+    lacks. Such a row describes the same filing, so nothing it said may vanish (Dec 5: Norges Bank 2026Q2 and 2025Q4
+    lost prev_quarter_status confidential_omitted; one fund in 355, under field_presence's share threshold)."""
+    lost = []
+    for p in sorted(data.glob("*-history.json")):
+        old, new = live(p.name), read_json(p)
+        if not (old and new):
+            continue
+        rows = {(r.get("quarter"), r.get("accession")): r for r in new.get("history") or []}
+        for r in old.get("history") or []:
+            n = rows.get((r.get("quarter"), r.get("accession")))
+            gone = sorted(k for k in r if n is not None and k not in n)
+            if gone:
+                lost.append(f"{p.name[:-13]} {r.get('quarter')} {','.join(gone)}")
+    return lost
+
+
 def gate(gid: str, name: str, fails_when: str, stays_live: str, failed, detail=None) -> bool:
     """Records one gate for gates.json; returns whether it failed."""
     failed = bool(failed)
@@ -780,6 +798,12 @@ def main() -> int:
         r = json.loads(refused.read_text())
         print(f"::error::gate: holder index refused ({len(r.get('rows') or [])} class_sum_mismatch rows, "
               f"{len(r.get('top100') or [])} in top-100 stocks): {r.get('rows', [])[:5]}", flush=True)
+        failed = True
+    gone = history_keys_lost(live, data)
+    gate("history_rows", "Quarter rows keep their fields", "A fund's history row for the same quarter and filing lacks "
+         "a field the published row has.", NO_PUBLISH, gone, "; ".join(gone[:20]))
+    if gone:
+        print(f"::error::gate: history rows lost fields for the same filing: {'; '.join(gone[:40])}; not publishing.", flush=True)
         failed = True
     shares = key_shares(data)
     (data / ".gate-keys.json").write_text(json.dumps(shares, separators=(",", ":")) + "\n")  # the next run's reference

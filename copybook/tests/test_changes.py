@@ -215,6 +215,15 @@ class ColdWarmTest(unittest.TestCase):
                 self.assertEqual((cold_page["long_value"], cold_page["mislabeled_amendment"], cold_page["total_value_counted"]),
                                  (320, True, 330))
                 self.assertEqual([f["role"] for f in warm_page["filings"]], ["superseded", "base"])
+                # A quarter whose prior was confidential says so in both history indexes, cold or warm (Norges Bank).
+                from unittest import mock
+                note = {"prev_quarter_status": "confidential_omitted", "prev_quarter_accession": "C1",
+                        "prev_quarter_note": "Prior 13F (C1) reported 1,507 entries, all confidential"}
+                with mock.patch.object(build, "prior_note", lambda m, i: note if i == 0 else {}):
+                    build.write_history(manager([q | {"status": "filed"} for q in warm]))
+                for path in (build.HIST / "f" / "index.json", build.DATA / "f-history.json"):
+                    first = json.loads(path.read_text())["history"][0]
+                    self.assertEqual({k: first.get(k) for k in note}, note)
                 top = cold_index["history"][0]["top_holdings"][0]
                 self.assertEqual((top["cusip"], top["change"], top["prev_shares"]), ("A", "added", 10))
             finally:
@@ -517,6 +526,24 @@ class MoveMathTest(unittest.TestCase):
             lost = gate.lost_keys(gate.key_shares(live), gate.key_shares(new))
             self.assertEqual(sorted(lost), ["h_index .history[].top_holdings[].change 100% -> 0%", "page .long_value 100% -> 0%"])
             self.assertEqual(gate.lost_keys(gate.key_shares(new), gate.key_shares(live)), [])  # a field added is no loss
+
+    def test_gate_refuses_a_history_row_that_lost_a_field(self):
+        import tempfile
+        from pathlib import Path
+        from ingest import gate
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = Path(tmp) / "live", Path(tmp) / "new"
+            for d in (live, new):
+                d.mkdir()
+            nb = {"quarter": "2026Q2", "accession": "A2", "prev_quarter_status": "confidential_omitted"}
+            (live / "norges-bank-history.json").write_text(json.dumps({"history": [nb, {"quarter": "2026Q1", "accession": "A1"}]}))
+            read = lambda name: json.loads((live / name).read_text()) if (live / name).exists() else None
+            (new / "norges-bank-history.json").write_text(json.dumps({"history": [{"quarter": "2026Q2", "accession": "A2"}]}))
+            self.assertEqual(gate.history_keys_lost(read, new), ["norges-bank 2026Q2 prev_quarter_status"])
+            # A re-filed quarter (another accession) or a row gaining a field is no loss.
+            (new / "norges-bank-history.json").write_text(json.dumps({"history": [{"quarter": "2026Q2", "accession": "A3"},
+                                                                                  nb | {"x": 1}]}))
+            self.assertEqual(gate.history_keys_lost(read, new), [])
 
     def test_gate_refuses_a_parent_book_merged_in(self):
         import tempfile
