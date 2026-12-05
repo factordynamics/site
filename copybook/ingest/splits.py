@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ingest.datasets import quarter_end
-from ingest.edgar import DATA_BASE, get
+from ingest.edgar import DATA_BASE, get, write_stamped
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
@@ -320,7 +320,7 @@ def update(transitions: dict[tuple[str, str], dict[str, tuple[dict, dict]]], iss
     doc["rule"] = ("A k-for-1 split is detected when filers holding the stock in both quarters cluster at an exact "
                    "share ratio of k (and the price moves by about 1/k), and SEC XBRL shares outstanding does not "
                    "contradict it. Earlier quarters' share counts are multiplied by k in all change math.")
-    PATH.write_text(json.dumps(doc, indent=1) + "\n")
+    write_stamped(PATH, doc, ("generated_at",), indent=1)
     return table(doc)
 
 

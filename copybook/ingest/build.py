@@ -2201,13 +2201,13 @@ def write_status(payload: dict) -> None:
     ]
     failed = [{"slug": m["slug"], "manager": m["manager"], "error": m.get("error")}
               for m in payload["managers"] if not m.get("ok")]
-    (DATA / "status.json").write_text(json.dumps({
+    write_stamped(DATA / "status.json", {  # no reader takes its stamp as liveness (index.json's is)
         "generated_at": payload["generated_at"],
         "expected_quarter": quarter_label(expected),
         "counts": counts,
         "flagged": flagged,
         "failed": failed,
-    }, indent=1) + "\n")
+    }, ("generated_at",), indent=1)
     behind = sum(1 for f in flagged if f["status"] in ("stale", "empty_latest", "unreadable_latest", "notice_pending"))
     if behind or failed:
         print(f"::warning::{behind} curated funds behind {quarter_label(expected)}, {len(failed)} failed; see status.json")
@@ -2312,9 +2312,8 @@ def write_json(payload: dict) -> None:
         if m.get("ok"):
             entry["top"] = [{k: h[k] for k in TOP_FIELDS if k in h} for h in (rows or m["holdings"])[:8]]
         slim_managers.append(entry)
-    # Run stamps (generated_at, build) move only when the rest changes: the keepalive rebuilds Pages on generated_at.
-    write_stamped(
-        DATA / "index.json",
+    (DATA / "index.json").write_text(
+        json.dumps(
             {
                 "generated_at": payload["generated_at"],
                 **{k: (payload.get("build") or {}).get(k) for k in ("data_built_at", "build_id")},
@@ -2329,7 +2328,9 @@ def write_json(payload: dict) -> None:
                 "managers": slim_managers,
                 "copycat_top": [{k: h[k] for k in TOP_FIELDS if k in h} for h in payload["copycat"]["holdings"][:20]],
             },
-        ("generated_at", "data_built_at", "build_id"),
+            separators=(",", ":"),
+        )
+        + "\n"
     )
     holds = page_holds()
     for m in payload["managers"]:
@@ -2400,8 +2401,8 @@ def write_alerts(payload: dict) -> None:
         subject, body = email_body(filings, now)
         status = send_email(subject, body)
     DATA.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
+    write_stamped(
+        path,
             {
                 "generated_at": now,
                 "rule": (
@@ -2414,9 +2415,8 @@ def write_alerts(payload: dict) -> None:
                 "periods": next_periods(payload["managers"], prev),
                 "email_status": status,
             },
-            indent=1,
-        )
-        + "\n"
+        ("generated_at",),
+        indent=1,
     )
     print(f"alerts: {len(filings)} new filings, dropped {len(old.get('recent') or []) - len(kept)} stale, email={status}")
 
