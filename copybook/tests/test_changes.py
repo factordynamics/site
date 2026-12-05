@@ -582,6 +582,44 @@ class MoveMathTest(unittest.TestCase):
             ref["h/nb/2025Q4.json"][0] = "A3"  # another filing: a new book may differ
             self.assertEqual(gate.h_rows_lost(ref, gate.h_row_keys(d)), [])
 
+    def test_gate_main_runs_to_the_end_with_h_row_keys(self):
+        """Dec 5: the 4f87445 run crashed in main()'s field-presence summary (KeyError 'keys' on the h_rows entry)
+        after every check passed; only the helpers were tested. Runs main() as the runner does, twice: the first run
+        writes .gate-keys.json, the second reads it back as COPYBOOK_GATE_KEYS."""
+        import contextlib, io, os, shutil, sys, tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import gate
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = Path(tmp) / "live", Path(tmp) / "new"
+            (live / "h" / "nb").mkdir(parents=True)
+            (live / "index.json").write_text(json.dumps({"managers": [{"slug": "nb", "cik": "1374170"}]}))
+            (live / "nb.json").write_text(json.dumps({"slug": "nb", "holdings": [row("A", 1, 5)]}))
+            (live / "h" / "nb" / "2025Q4.json").write_text(json.dumps(
+                {"accession": "A4", "holdings": [row(c, 1, 5) | {"prev_reason": "prior_confidential"} for c in "ABC"]}))
+            shutil.copytree(live, new)
+
+            def run(env):
+                out = io.StringIO()
+                with mock.patch.object(sys, "argv", ["gate.py", str(new)]), mock.patch.dict(os.environ, env), \
+                        contextlib.redirect_stdout(out):
+                    gate.GATES.clear()
+                    return gate.main(), out.getvalue()
+            base = {"COPYBOOK_GATE_BASELINE": str(live)}
+            run(base)
+            keys = Path(tmp) / "gate-keys.json"
+            shutil.copy(new / ".gate-keys.json", keys)
+            code, out = run(base | {"COPYBOOK_GATE_KEYS": str(keys)})
+            self.assertIn("field presence kept on", out)
+            self.assertIn(" and 9 h/ row keys", out)  # row()'s 8 keys + prev_reason, read as h_rows, not a key_shares entry
+            self.assertTrue((new / "gates.json").exists())
+            self.assertNotIn("::error::gate: fields dropped", out)
+            # The same filing losing a row key fails the run through main(), not only through h_rows_lost().
+            (new / "h" / "nb" / "2025Q4.json").write_text(json.dumps({"accession": "A4", "holdings": [row(c, 1, 5) for c in "ABC"]}))
+            code, out = run(base | {"COPYBOOK_GATE_KEYS": str(keys)})
+            self.assertEqual(code, 1)
+            self.assertIn("h/nb/2025Q4.json prev_reason", out)
+
     def test_gate_refuses_a_parent_book_merged_in(self):
         import tempfile
         from pathlib import Path as P

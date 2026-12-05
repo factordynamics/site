@@ -849,7 +849,8 @@ def main() -> int:
         print(f"::error::gate: fields dropped against the published data: {'; '.join(lost[:40])}; not publishing.", flush=True)
         failed = True
     elif ref:
-        print(f"gate: field presence kept on {sum(len(v['keys']) for v in shares.values())} key paths", flush=True)
+        print(f"gate: field presence kept on {sum(len(v['keys']) for t, v in shares.items() if t != 'h_rows')} key paths"
+              f" and {sum(len(v[1]) for v in shares['h_rows'].values())} h/ row keys", flush=True)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (data / "gates.json").write_text(json.dumps({
         "generated": now, "build": (new("build.json") or {}).get("build_id"),
