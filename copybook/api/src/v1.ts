@@ -40,6 +40,18 @@ export function perClassNotice(pinned: boolean, base: string, now = Date.now()):
 /** Changes to /v1, newest first. Served at /v1/changelog and summarised in the spec. */
 export const CHANGELOG: { id: string; date: string; shipped_at?: string; schema_version: string; breaking: boolean; status: 'shipped' | 'announced'; changes: string[] }[] = [
   {
+    id: '2026-12-05-history-corrections',
+    date: '2026-12-05',
+    shipped_at: '2026-12-05T05:22:58Z',
+    schema_version: SCHEMA_VERSION,
+    breaking: false,
+    status: 'shipped',
+    changes: [
+      'Corrected from 05:23 UTC Dec 5: GET /v1/filers/{filer}/holdings/{quarter} reads filing.mislabeled_amendment true again for 14 re-filed quarters (a 13F-HR/A marked NEW HOLDINGS that re-files the whole book), with the re-filing as the version trail\'s base and the books it replaced superseded. Since Nov 11 a data-run bug had reset them to false: Brookfield 2024Q4 and 2025Q1, Check Capital 2026Q2, Heard Capital 2025Q3, HSBC 2025Q4, JPMorgan Chase 2025Q3, Lingotto 2025Q3, Matthew McLennan 2026Q2, Mizuho Securities 2026Q2 and 2026Q3, Regents of the University of California 2025Q2, 2025Q3 and 2025Q4, and T. Rowe Price Investment Management 2025Q4.',
+      'Corrected the same day: cover totals in 10 quarters\' history files now equal the book. They had been reported 1,000 times too large or summed across filings (Bill Ackman 2024Q4, Davidson Kempner 2025Q1, Matrix Capital 2026Q1, MFN Partners 2025Q4, Nomura Asset Management 2026Q1, O\'Connor 2025Q1 and 2025Q3, Point72 Private Investments 2026Q3, Vista Equity Partners 2026Q1 and 2026Q3). On /v1, total_value_usd and position_count change only for O\'Connor 2025Q3, which gains the 4 lines of its amendment 0001132716-26-000012 (272 to 276 positions).',
+    ],
+  },
+  {
     id: '2026-12-01-2026q1-paused',
     date: '2026-12-01',
     shipped_at: '2026-12-01T15:05:00Z',
