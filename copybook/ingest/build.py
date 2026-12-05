@@ -1864,6 +1864,17 @@ def prior_note(m: dict, i: int) -> dict:
         return {}
     pq = prev_quarter(hist[i]["quarter"])
     gap = next((s for s in m.get("skipped_quarters") or [] if s.get("quarter") == pq and s.get("reason") == "empty"), None)
+    prev = hist[i + 1] if i + 1 < len(hist) and hist[i + 1].get("quarter") == pq else None
+    known_by = hist[i].get("accepted_at")
+    if not gap and prev and known_by and prev.get("holdings") \
+            and all((h.get("first_disclosed_at") or "") > known_by for h in prev["holdings"]):
+        # The prior quarter's 13F-HR was a placeholder when this quarter was filed, and its book came later by NEW
+        # HOLDINGS amendment (Norges Bank 2025Q3: 0001374170-25-000104 all confidential, the book 0001374170-26-000088
+        # a year later): baseline() is None, and the note is the placeholder's, as when it was still the only filing.
+        # Before Dec 5 only the h/ cache carried this note forward, from runs before the amendment.
+        base = next((f for f in prev.get("filings") or [] if f.get("role") == "base" and f.get("form") == "13F-HR"
+                     and f.get("accession") != prev.get("accession")), None)
+        gap = {"accession": base["accession"]} if base else None
     if not gap or not gap.get("accession"):
         return {}
     global _AMEND

@@ -246,6 +246,28 @@ class EnrichNamesTest(unittest.TestCase):
         self.assertEqual(book["rows"][0][3:], [None, "Discover Financial Services", "Unclassified"])
 
 
+class PriorNoteTest(unittest.TestCase):
+    def test_a_prior_disclosed_later_by_amendment_keeps_its_placeholder_note(self):
+        """Norges Bank 2025Q4 (filed 2026-02-10): its prior 2025Q3 13F-HR 0001374170-25-000104 was all confidential;
+        the book came by amendment 0001374170-26-000088 on 2026-11-12. 2025Q4 has no prior to compare, and says why."""
+        from unittest import mock
+        late = "2026-11-12T20:00:00Z"
+        q4 = {"quarter": "2025Q4", "accepted_at": "2026-02-10T12:00:00Z", "holdings": [row("A", 1, 10)]}
+        q3 = {"quarter": "2025Q3", "accession": "AMD", "holdings": [row("A", 1, 9) | {"first_disclosed_at": late}],
+              "filings": [{"accession": "PH", "form": "13F-HR", "role": "base"},
+                          {"accession": "AMD", "form": "13F-HR/A", "role": "addition"}]}
+        m = {"cik": "1", "history": [q4, q3], "skipped_quarters": []}
+        cover = {"entry_total": 1516, "value_total": 870_100_000_000, "confidential_omitted": True}
+        with mock.patch.object(build, "_AMEND", {"PH": cover}):
+            self.assertIsNone(build.baseline(m, 0))
+            self.assertEqual((build.prior_note(m, 0)["prev_quarter_status"], build.prior_note(m, 0)["prev_quarter_accession"]),
+                             ("confidential_omitted", "PH"))
+            self.assertEqual(build.with_prior_note([{"change": None}], build.prior_note(m, 0))[0]["prev_reason"],
+                             "prior_confidential")
+            q3["holdings"][0]["first_disclosed_at"] = "2025-11-13T12:00:00Z"  # public in time: a real prior, no note
+            self.assertEqual(build.prior_note(m, 0), {})
+
+
 class PageHoldsTest(unittest.TestCase):
     def test_curated_page_takes_hl_holds(self):
         import tempfile
@@ -544,6 +566,21 @@ class MoveMathTest(unittest.TestCase):
             (new / "norges-bank-history.json").write_text(json.dumps({"history": [{"quarter": "2026Q2", "accession": "A3"},
                                                                                   nb | {"x": 1}]}))
             self.assertEqual(gate.history_keys_lost(read, new), [])
+
+    def test_gate_refuses_an_h_book_whose_rows_lost_a_key(self):
+        import tempfile
+        from pathlib import Path
+        from ingest import gate
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "h" / "nb").mkdir(parents=True)
+            book = lambda rows: json.dumps({"accession": "A4", "holdings": rows})
+            (d / "h" / "nb" / "2025Q4.json").write_text(book([row(c, 1, 5) | {"prev_reason": "prior_confidential"} for c in "ABC"]))
+            ref = gate.h_row_keys(d)
+            (d / "h" / "nb" / "2025Q4.json").write_text(book([row(c, 1, 5) for c in "ABC"]))
+            self.assertEqual(gate.h_rows_lost(ref, gate.h_row_keys(d)), ["h/nb/2025Q4.json prev_reason"])
+            ref["h/nb/2025Q4.json"][0] = "A3"  # another filing: a new book may differ
+            self.assertEqual(gate.h_rows_lost(ref, gate.h_row_keys(d)), [])
 
     def test_gate_refuses_a_parent_book_merged_in(self):
         import tempfile

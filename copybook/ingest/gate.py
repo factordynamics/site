@@ -133,6 +133,37 @@ def history_keys_lost(live, data: Path) -> list[str]:
     return lost
 
 
+def h_row_keys(data: Path) -> dict:
+    """{h/slug/quarter.json: [accession, keys on at least half of its holdings rows]} for every h/ quarter book (and
+    its .v1.json). Written into .gate-keys.json for the next run, which may not drop such a key from the same book."""
+    out = {}
+    for p in sorted((data / "h").glob("*/*.json")):
+        if p.name == "index.json":
+            continue
+        d = read_json(p) or {}
+        rows = d.get("holdings") or []
+        if not rows:
+            continue
+        n: dict[str, int] = {}
+        for r in rows:
+            for k in r:
+                n[k] = n.get(k, 0) + 1
+        acc = d.get("accession") or (d.get("filing") or {}).get("accession")
+        out[p.relative_to(data).as_posix()] = [acc, sorted(k for k, c in n.items() if 2 * c >= len(rows))]
+    return out
+
+
+def h_rows_lost(ref: dict, new: dict) -> list[str]:
+    """Row keys an h/ book's published copy carried on most rows that the new copy of the same filing lacks (Dec 5:
+    Norges Bank 2025Q4 lost prev_reason prior_confidential on all 1,577 rows; history_rows saw only the indexes)."""
+    lost = []
+    for rel, (acc, keys) in ref.items():
+        got = new.get(rel)
+        if got and got[0] == acc and (gone := sorted(set(keys) - set(got[1]))):
+            lost.append(f"{rel} {','.join(gone)}")
+    return lost
+
+
 def gate(gid: str, name: str, fails_when: str, stays_live: str, failed, detail=None) -> bool:
     """Records one gate for gates.json; returns whether it failed."""
     failed = bool(failed)
@@ -805,11 +836,13 @@ def main() -> int:
     if gone:
         print(f"::error::gate: history rows lost fields for the same filing: {'; '.join(gone[:40])}; not publishing.", flush=True)
         failed = True
-    shares = key_shares(data)
+    shares = key_shares(data) | {"h_rows": h_row_keys(data)}
     (data / ".gate-keys.json").write_text(json.dumps(shares, separators=(",", ":")) + "\n")  # the next run's reference
     keys_ref = os.environ.get("COPYBOOK_GATE_KEYS")
     ref = read_json(Path(keys_ref)) if keys_ref else None
-    lost = ["no reference key sets at " + keys_ref] if keys_ref and not ref else lost_keys(ref, shares) if ref else []
+    lost = ["no reference key sets at " + keys_ref] if keys_ref and not ref else \
+        lost_keys({t: v for t, v in ref.items() if t != "h_rows"}, shares) + h_rows_lost(ref.get("h_rows") or {}, shares["h_rows"]) \
+        if ref else []
     gate("field_presence", "Fields present", f"A field on at least {KEYS_MIN_SHARE:.0%} of a kind of file's objects in "
          f"the published data is on {KEYS_DROP:.0%} fewer of them.", NO_PUBLISH, lost, "; ".join(lost[:20]))
     if lost:
