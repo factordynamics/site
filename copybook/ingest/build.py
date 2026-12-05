@@ -2312,26 +2312,31 @@ def write_json(payload: dict) -> None:
         if m.get("ok"):
             entry["top"] = [{k: h[k] for k in TOP_FIELDS if k in h} for h in (rows or m["holdings"])[:8]]
         slim_managers.append(entry)
-    (DATA / "index.json").write_text(
-        json.dumps(
-            {
-                "generated_at": payload["generated_at"],
-                **{k: (payload.get("build") or {}).get(k) for k in ("data_built_at", "build_id")},
-                "source": payload["source"],
-                "disclaimer": payload["disclaimer"],
-                "filed_count": payload["filed_count"],
-                "manager_count": payload["manager_count"],
-                "counts": coverage_counts(slim_managers),
-                # The day the current filer-type set was published (filer_types.py), for "Fund types as of" labels.
-                "types_as_of": types_as_of(),
-                "copycat_total_value": payload["copycat"]["total_value"],
-                "managers": slim_managers,
-                "copycat_top": [{k: h[k] for k in TOP_FIELDS if k in h} for h in payload["copycat"]["holdings"][:20]],
-            },
-            separators=(",", ":"),
-        )
-        + "\n"
-    )
+    index = {
+            "generated_at": payload["generated_at"],
+            **{k: (payload.get("build") or {}).get(k) for k in ("data_built_at", "build_id")},
+            "source": payload["source"],
+            "disclaimer": payload["disclaimer"],
+            "filed_count": payload["filed_count"],
+            "manager_count": payload["manager_count"],
+            "counts": coverage_counts(slim_managers),
+            # The day the current filer-type set was published (filer_types.py), for "Fund types as of" labels.
+            "types_as_of": types_as_of(),
+            "copycat_total_value": payload["copycat"]["total_value"],
+            "managers": slim_managers,
+            "copycat_top": [{k: h[k] for k in TOP_FIELDS if k in h} for h in payload["copycat"]["holdings"][:20]],
+        }
+    # generated_at is liveness and moves every run (the API's curated_stale_since, /status/, holdterm); content_changed_at
+    # moves only when the rest of index.json changes, so the site keepalive can skip rebuilding for a stamp-only run.
+    stamps = ("generated_at", "data_built_at", "build_id", "content_changed_at")
+    try:
+        old = json.loads((DATA / "index.json").read_text())
+    except (OSError, ValueError):
+        old = {}
+    rest = lambda d: {k: v for k, v in d.items() if k not in stamps}  # noqa: E731
+    changed_at = old.get("content_changed_at") if old.get("content_changed_at") and rest(old) == rest(index) else None
+    index = {"generated_at": index["generated_at"], "content_changed_at": changed_at or payload["generated_at"]} | index
+    (DATA / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")
     holds = page_holds()
     for m in payload["managers"]:
         if not m.get("ok"):
