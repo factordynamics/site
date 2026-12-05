@@ -32,16 +32,7 @@ def main() -> int:
     # The per-fund files' own bytes, so each object is exactly what {slug}.json serves.
     parts = [f"{json.dumps(s)}:{(DATA / f'{s}.json').read_text().strip()}" for s in slugs]
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rest = ',"books":{' + ",".join(parts) + "}}\n"
-    out = DATA / "books.json"
-    try:  # unchanged books keep their generated_at and bytes: no upload, no rebuild
-        old = out.read_text()
-        if old.startswith('{"generated_at":') and old.partition(',"books":{')[1:] == rest.partition(',"books":{')[1:]:
-            print(f"books: {len(slugs)} of {len(wanted)} roster slugs, unchanged")
-            return 0
-    except OSError:
-        pass
-    body = '{"generated_at":' + json.dumps(stamp) + rest
+    body = '{"generated_at":' + json.dumps(stamp) + ',"books":{' + ",".join(parts) + "}}\n"
     json.loads(body)  # never publish a broken file
     tmp = DATA / "books.json.tmp"
     tmp.write_text(body)

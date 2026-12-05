@@ -111,10 +111,12 @@ def iso_utc(raw: str) -> str:
     return raw[:19] + "Z" if raw and len(raw) >= 19 else ""
 
 
-def write_stamped(path, doc: dict, stamps: tuple[str, ...]) -> bool:
+def write_stamped(path, doc: dict, stamps: tuple[str, ...], indent: int | None = None) -> bool:
     """Writes doc as compact JSON. When the file already holds the same document apart from its run stamps (top-level
-    keys such as generated_at), the old stamps stay and nothing is written, so an unchanged file keeps its bytes: the
-    upload skips it and the site keepalive (index.json's generated_at) doesn't rebuild. Returns whether it changed."""
+    keys such as generated_at), the old stamps stay and nothing is written, so an unchanged file keeps its bytes and the
+    upload skips it. Only for files no reader takes as a liveness signal: index.json's generated_at must move every run
+    (the API's curated_stale_since, /status/, holdterm's "updated"), and books.json's with it (holdterm reads books.json
+    only when it is no older than index.json). Returns whether it changed."""
     try:
         old = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -122,7 +124,7 @@ def write_stamped(path, doc: dict, stamps: tuple[str, ...]) -> bool:
     rest = lambda d: {k: v for k, v in d.items() if k not in stamps}  # noqa: E731
     if isinstance(old, dict) and rest(old) == rest(doc):
         doc = doc | {k: old[k] for k in stamps if k in old and k in doc}
-    text = json.dumps(doc, separators=(",", ":")) + "\n"
+    text = (json.dumps(doc, indent=indent) if indent is not None else json.dumps(doc, separators=(",", ":"))) + "\n"
     try:
         if path.read_text() == text:
             return False

@@ -1488,44 +1488,76 @@ class CuratedLagTest(unittest.TestCase):
 
 
 class StableStampsTest(unittest.TestCase):
-    """Dec 5: every sweep moved index.json's generated_at and every events file's updated_at with nothing else changed,
-    so each sweep uploaded ~364 files and the keepalive rebuilt Pages. A rerun on the same input must leave those files
-    byte-identical; a real change must move the stamp."""
+    """Dec 5: every sweep moved the run stamps of events/, events.json, alerts.json, status.json and splits.json with
+    nothing else changed, so each uploaded again. A rerun on the same input must leave those byte-identical and a real
+    change must move the stamp. index.json and books.json are liveness (the API's curated_stale_since, /status/,
+    holdterm's "updated" and its books.json-not-older-than-index.json rule): their stamps move on every run."""
+
+    STAMPS = ("2026-12-05T07:00:00+00:00", "2026-12-05T09:00:00+00:00", "2026-12-05T11:00:00+00:00")
 
     @staticmethod
     def clock(stamp: str):
         from datetime import datetime as real
         return type("Clock", (real,), {"now": classmethod(lambda cls, tz=None: real.fromisoformat(stamp))})
 
-    def run_twice(self, module, run, change):
-        """(first, rerun with a later clock on the same input, run after change()) as bytes of each written file."""
+    def three_runs(self, module, run, change):
+        """Bytes written by a run, a rerun on the same input with a later clock, and a run after change()."""
         from unittest import mock
         out = []
-        for i, stamp in enumerate(("2026-12-05T07:00:00+00:00", "2026-12-05T09:00:00+00:00", "2026-12-05T11:00:00+00:00")):
+        for i, stamp in enumerate(self.STAMPS):
             if i == 2:
                 change()
             with mock.patch.object(module, "datetime", self.clock(stamp)):
                 out.append(run())
         return out
 
-    def test_index_json(self):
+    def payload(self, **kw):
+        at = build.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"generated_at": at, "build": {"data_built_at": at, "build_id": f"local-{at}"}, "source": "SEC EDGAR",
+                "disclaimer": "d", "filed_count": 0, "manager_count": 0, "managers": [],
+                "copycat": {"total_value": 0, "holdings": [], "num_positions": 0, "num_investors": 0}} | kw
+
+    def test_status_and_alerts(self):
         import tempfile
         from pathlib import Path
         from unittest import mock
+        extra = {}
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
-            payload = {"source": "SEC EDGAR", "disclaimer": "d", "filed_count": 0, "manager_count": 0, "managers": [],
-                       "copycat": {"total_value": 0, "holdings": [], "num_positions": 0, "num_investors": 0}}
 
             def run():
-                at = build.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
-                build.write_json(payload | {"generated_at": at, "build": {"data_built_at": at, "build_id": f"local-{at}"}})
-                return (data / "index.json").read_bytes()
-            with mock.patch.object(build, "DATA", data):
-                first, rerun, changed = self.run_twice(build, run, lambda: payload.update(filed_count=1))
+                p = self.payload(**extra)
+                build.write_status(p)
+                build.write_alerts(p)
+                return (data / "status.json").read_bytes(), (data / "alerts.json").read_bytes()
+            with mock.patch.object(build, "DATA", data), mock.patch.object(build, "send_email", lambda *a: "sent"):
+                first, rerun, changed = self.three_runs(build, run, lambda: extra.update(
+                    managers=[{"ok": False, "slug": "nb", "manager": "Norges Bank", "error": "x"}]))
         self.assertEqual(rerun, first)
-        self.assertIn(b'"generated_at":"2026-12-05T11:00:00Z"', changed)
-        self.assertIn(b'"build_id":"local-2026-12-05T11:00:00Z"', changed)
+        self.assertIn(b'"generated_at": "2026-12-05T11:00:00Z"', changed[0])  # status.json: the failed fund
+        self.assertIn(b'"generated_at": "2026-12-05T07:00:00Z"', changed[1])  # alerts.json: nothing new for it
+
+    def test_splits_json(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import splits
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "splits.json"
+            path.write_text(json.dumps({"splits": [], "checked": {}, "links": {}}, indent=1) + "\n")
+
+            def run():
+                splits.update({}, {}, {})
+                return path.read_bytes()
+
+            def change():
+                doc = json.loads(path.read_text())
+                doc["rule"] = "an older rule"  # update() writes today's rule: the content changed
+                path.write_text(json.dumps(doc, indent=1) + "\n")
+            with mock.patch.multiple(splits, PATH=path, DATA=Path(tmp)):
+                first, rerun, changed = self.three_runs(splits, run, change)
+        self.assertEqual(rerun, first)
+        self.assertIn(b'"generated_at": "2026-12-05T11:00:00+00:00"', changed)
 
     def test_events_and_stream(self):
         import tempfile
@@ -1544,13 +1576,12 @@ class StableStampsTest(unittest.TestCase):
             with mock.patch.multiple(events, DATA=data, EVENTS=data / "events", fetch_submissions=lambda cik: {},
                                      manager_events=lambda *a: ([dict(r) for r in rows], "2026-09-30", False),
                                      load_securities=lambda: ({}, {}), enrich=lambda *a: True):
-                first, rerun, changed = self.run_twice(
-                    events, run, lambda: rows.append(ev | {"id": "e2"}))
+                first, rerun, changed = self.three_runs(events, run, lambda: rows.append(ev | {"id": "e2"}))
         self.assertEqual(rerun, first)
         for b in changed:
             self.assertIn(b'"updated_at":"2026-12-05T11:00:00+00:00"', b)
 
-    def test_books_json(self):
+    def test_index_and_books_move_every_run(self):
         import tempfile
         from pathlib import Path
         from unittest import mock
@@ -1558,15 +1589,16 @@ class StableStampsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
             (data / "roster.json").write_text(json.dumps({"funds": [{"slug": "nb"}]}))
-            (data / "index.json").write_text(json.dumps({"managers": [{"slug": "nb"}]}))
-            (data / "nb.json").write_text('{"slug":"nb","quarter":"2026Q2"}\n')
+            (data / "nb.json").write_text('{"slug":"nb"}\n')
 
             def run():
-                books.main()
-                return (data / "books.json").read_bytes()
-            with mock.patch.multiple(books, DATA=data, ROSTER=data / "roster.json"):
-                first, rerun, changed = self.run_twice(
-                    books, run, lambda: (data / "nb.json").write_text('{"slug":"nb","quarter":"2026Q3"}\n'))
-        self.assertEqual(rerun, first)
-        self.assertTrue(changed.startswith(b'{"generated_at":"2026-12-05T11:00:00Z"'))
-        self.assertIn(b'"quarter":"2026Q3"', changed)
+                build.write_json(self.payload())
+                idx = json.loads((data / "index.json").read_text())
+                (data / "index.json").write_text(json.dumps(idx | {"managers": [{"slug": "nb"}]}))
+                with mock.patch.object(books, "datetime", build.datetime):  # the same clock
+                    books.main()
+                return json.loads((data / "index.json").read_text())["generated_at"], \
+                    json.loads((data / "books.json").read_text())["generated_at"]
+            with mock.patch.object(build, "DATA", data), mock.patch.multiple(books, DATA=data, ROSTER=data / "roster.json"):
+                first, rerun, _ = self.three_runs(build, run, lambda: None)
+        self.assertEqual(rerun, ("2026-12-05T09:00:00Z", "2026-12-05T09:00:00Z"))
