@@ -422,6 +422,25 @@ class MoveMathTest(unittest.TestCase):
                 moves.DATA = old
                 moves.EQUITY.clear()
 
+    def test_gate_refuses_a_dropped_field(self):
+        """gene's cold run (Dec 4) published pages without long_value and h/ previews without change fields; every
+        total gate passed, since none reads those fields."""
+        import tempfile
+        from pathlib import Path
+        from ingest import gate
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = Path(tmp) / "live", Path(tmp) / "new"
+            for d, extra, top in ((live, {"long_value": 5}, {"change": "new"}), (new, {}, {})):
+                (d / "h" / "f").mkdir(parents=True)
+                for i in range(12):
+                    (d / f"f{i}.json").write_text(json.dumps({"slug": f"f{i}", "holdings": [row("A", 1, 5)], **extra}))
+                (d / "h" / "f" / "index.json").write_text(json.dumps(
+                    {"history": [{"top_holdings": [row(c, 1, 5) | top for c in "ABCDEFGHIJKL"]}]}))
+                (d / "books.json").write_text(json.dumps({"books": {f"s{i}": {"n": i} for i in range(300)}}))
+            lost = gate.lost_keys(gate.key_shares(live), gate.key_shares(new))
+            self.assertEqual(sorted(lost), ["h_index .history[].top_holdings[].change 100% -> 0%", "page .long_value 100% -> 0%"])
+            self.assertEqual(gate.lost_keys(gate.key_shares(new), gate.key_shares(live)), [])  # a field added is no loss
+
     def test_gate_refuses_a_parent_book_merged_in(self):
         import tempfile
         from pathlib import Path as P
