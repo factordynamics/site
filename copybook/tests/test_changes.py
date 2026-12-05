@@ -1602,3 +1602,23 @@ class StableStampsTest(unittest.TestCase):
             with mock.patch.object(build, "DATA", data), mock.patch.multiple(books, DATA=data, ROSTER=data / "roster.json"):
                 first, rerun, _ = self.three_runs(build, run, lambda: None)
         self.assertEqual(rerun, ("2026-12-05T09:00:00Z", "2026-12-05T09:00:00Z"))
+
+    def test_index_content_changed_at(self):
+        """index.json's content_changed_at (the keepalive's rebuild signal) holds on a stamp-only rerun, while
+        generated_at moves; it moves with a real change."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        extra = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+
+            def run():
+                build.write_json(self.payload(**extra))
+                idx = json.loads((data / "index.json").read_text())
+                return idx["generated_at"], idx["content_changed_at"]
+            with mock.patch.object(build, "DATA", data):
+                first, rerun, changed = self.three_runs(build, run, lambda: extra.update(filed_count=1))
+        self.assertEqual(first, ("2026-12-05T07:00:00Z", "2026-12-05T07:00:00Z"))
+        self.assertEqual(rerun, ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z"))
+        self.assertEqual(changed, ("2026-12-05T11:00:00Z", "2026-12-05T11:00:00Z"))
