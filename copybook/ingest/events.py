@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ingest.edgar import ARCHIVE_BASE, fetch_submissions, get, iso_utc
+from ingest.edgar import ARCHIVE_BASE, fetch_submissions, get, iso_utc, write_stamped
 from ingest.parse import real_cusip
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
@@ -480,7 +480,7 @@ def main() -> int:
             "events": events,
             "skipped": [{"id": e["id"], "skip": True, "filing_date": e["filing_date"]} for e in rows if e.get("skip")],
         }
-        path.write_text(json.dumps(payload, separators=(",", ":")) + "\n")
+        write_stamped(path, payload, ("updated_at",))
         summary[slug] = {
             "count": len(events),
             "latest_filing_date": max((e["filing_date"] for e in events), default=None),
@@ -489,19 +489,13 @@ def main() -> int:
     stream.sort(key=lambda e: (e["filing_date"], e["id"]), reverse=True)
     for ev in stream:
         ev.pop("transactions", None)  # full detail stays in events/{slug}.json
-    (DATA / "events.json").write_text(
-        json.dumps(
-            {
-                "updated_at": now,
-                "rule": RULE,
-                "window_days": STREAM_DAYS,
-                "managers": summary,
-                "events": stream,
-            },
-            separators=(",", ":"),
-        )
-        + "\n"
-    )
+    write_stamped(DATA / "events.json", {
+        "updated_at": now,
+        "rule": RULE,
+        "window_days": STREAM_DAYS,
+        "managers": summary,
+        "events": stream,
+    }, ("updated_at",))
     print(f"events: {sum(s['count'] for s in summary.values())} since-13F events, {len(stream)} in the {STREAM_DAYS}-day stream")
     return 0
 

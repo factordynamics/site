@@ -111,6 +111,27 @@ def iso_utc(raw: str) -> str:
     return raw[:19] + "Z" if raw and len(raw) >= 19 else ""
 
 
+def write_stamped(path, doc: dict, stamps: tuple[str, ...]) -> bool:
+    """Writes doc as compact JSON. When the file already holds the same document apart from its run stamps (top-level
+    keys such as generated_at), the old stamps stay and nothing is written, so an unchanged file keeps its bytes: the
+    upload skips it and the site keepalive (index.json's generated_at) doesn't rebuild. Returns whether it changed."""
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        old = None
+    rest = lambda d: {k: v for k, v in d.items() if k not in stamps}  # noqa: E731
+    if isinstance(old, dict) and rest(old) == rest(doc):
+        doc = doc | {k: old[k] for k in stamps if k in old and k in doc}
+    text = json.dumps(doc, separators=(",", ":")) + "\n"
+    try:
+        if path.read_text() == text:
+            return False
+    except OSError:
+        pass
+    path.write_text(text)
+    return True
+
+
 @dataclass
 class FilingMeta:
     cik: str

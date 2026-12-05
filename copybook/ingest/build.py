@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from ingest.figi import load_cache as load_cusip_map
 from ingest.alerts import MAX_AGE_DAYS, age_days, email_body, new_filings, next_periods, previous_periods, send_email
 from ingest.edgar import (
+    write_stamped,
     amendment_cover,
     fetch_info_table,
     fetch_primary_doc,
@@ -2311,8 +2312,9 @@ def write_json(payload: dict) -> None:
         if m.get("ok"):
             entry["top"] = [{k: h[k] for k in TOP_FIELDS if k in h} for h in (rows or m["holdings"])[:8]]
         slim_managers.append(entry)
-    (DATA / "index.json").write_text(
-        json.dumps(
+    # Run stamps (generated_at, build) move only when the rest changes: the keepalive rebuilds Pages on generated_at.
+    write_stamped(
+        DATA / "index.json",
             {
                 "generated_at": payload["generated_at"],
                 **{k: (payload.get("build") or {}).get(k) for k in ("data_built_at", "build_id")},
@@ -2327,9 +2329,7 @@ def write_json(payload: dict) -> None:
                 "managers": slim_managers,
                 "copycat_top": [{k: h[k] for k in TOP_FIELDS if k in h} for h in payload["copycat"]["holdings"][:20]],
             },
-            separators=(",", ":"),
-        )
-        + "\n"
+        ("generated_at", "data_built_at", "build_id"),
     )
     holds = page_holds()
     for m in payload["managers"]:
