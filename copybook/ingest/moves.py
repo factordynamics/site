@@ -392,6 +392,87 @@ CHANGE_COLUMNS = ("cik", "slug", "filer_name", "curated", "type", "cusip", "tick
 CHANGES_MAX = 20_000  # largest |value_delta| per quarter; the Worker parses the whole file
 
 
+class SpillRows:
+    """per_quarter on disk: {quarter: [change row]} kept as one gzipped JSON-lines file per quarter, read back one
+    quarter at a time. A full run's ~1M change rows a quarter for 8 quarters held in RAM took N1's moves.py past
+    18 GB (Dec 6). Rows are JSON values, so a row read back writes the same bytes as the row appended."""
+    FLUSH = 20_000
+
+    class _Appender:
+        def __init__(self, owner, q):
+            self.owner, self.q = owner, q
+
+        def append(self, row):
+            self.owner._append(self.q, row)
+
+    def __init__(self, folder: Path):
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        self.dir, self.buf, self.n = folder, {}, {}
+
+    def _path(self, q: str) -> Path:
+        return self.dir / f"{q}.jsonl.gz"
+
+    def _append(self, q: str, row: list) -> None:
+        self.n[q] = self.n.get(q, 0) + 1
+        b = self.buf.setdefault(q, [])
+        b.append(row)
+        if len(b) >= self.FLUSH:
+            self._flush(q)
+
+    def _flush(self, q: str) -> None:
+        import gzip
+        rows = self.buf.pop(q, [])
+        if rows:
+            with gzip.open(self._path(q), "at", compresslevel=1) as f:
+                f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+
+    def setdefault(self, q: str, _default=None) -> "SpillRows._Appender":
+        self.n.setdefault(q, 0)
+        return self._Appender(self, q)
+
+    def __getitem__(self, q: str) -> list:
+        import gzip
+        if q not in self.n:
+            raise KeyError(q)
+        self._flush(q)
+        if not self._path(q).exists():
+            return []
+        with gzip.open(self._path(q), "rt") as f:
+            return [json.loads(line) for line in f]
+
+    def __setitem__(self, q: str, rows: list) -> None:
+        self.buf.pop(q, None)
+        self._path(q).unlink(missing_ok=True)
+        self.n[q] = 0
+        for r in rows:
+            self._append(q, r)
+
+    def get(self, q: str, default=None):
+        return self[q] if q in self.n else default
+
+    def __contains__(self, q) -> bool:
+        return q in self.n
+
+    def __iter__(self):
+        return iter(list(self.n))
+
+    def __len__(self) -> int:
+        return len(self.n)
+
+    def items(self):
+        for q in list(self.n):
+            yield q, self[q]
+
+    def clear(self) -> None:
+        import shutil
+        self.buf.clear()
+        self.n.clear()
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True)
+
+
 def net_parity(per_quarter: dict[str, list[list]]) -> None:
     """hl/ counts.net (canonical) against the sum of the same quarter's changes/ rows per issuer (no options), so the
     two can't drift unseen. Logs the gap and its largest issuers; changes/ rows carry no title, so a preferred's
@@ -960,9 +1041,14 @@ def older_changes(shards: list[dict], curated: dict, per_quarter: dict[str, list
     funds are served from h/ and skipped. Returns the books written."""
     latest = {s["cik"]: s.get("quarter") for s in shards}
     folders = sorted(p for p in (DATA / "fb").glob("*Q?") if p.is_dir())
-    if not folders:
+    # The oldest stored quarter is the first with a quarter's worth of books (HQ_MIN_BOOKS, hq/'s rule). A folder of a
+    # few stragglers before it (Dec 6: fb/2024Q1, 7 filers whose latest 13F is 2024Q1) is not a quarter: taking it as
+    # the oldest loaded SEC's whole 2023Q4 set for it, and left 2024Q4 with no prior at all.
+    full = [p for p in folders if sum(1 for _ in p.glob("*.json")) >= HQ_MIN_BOOKS]
+    if not full:
         return 0
-    oldest = folders[0].name
+    oldest = full[0].name
+    folders = [p for p in folders if p.name >= oldest]
     prior: dict[str, dict] | None = None
     n = 0
     for folder in folders:
@@ -1732,7 +1818,8 @@ def main() -> int:
     filers = {f["cik"]: f for f in (read(DATA / "filers.json") or {}).get("filers") or []}
     from ingest.filer_types import load as load_types
     types = load_types()
-    per_quarter: dict[str, list[list]] = {}
+    # Full runs: on disk under data/.spill (not uploaded: the public and history lists never match a dot folder).
+    per_quarter = SpillRows(DATA / ".spill" / "changes") if os.environ.get("SCOPE", "full") == "full" else {}
 
     def row_of(cik: str, rec: dict, r: dict) -> list:
         meta = curated.get(cik) or filers.get(cik) or {}
@@ -1870,7 +1957,11 @@ def main() -> int:
     print(f"moves: {write_combined_shards()} shards in fall/ for the site build", flush=True)
     print(f"moves: {with_prev}/{n} filers have a prior quarter on file; {FIXED[0]} lines rescaled by the "
           f"cross-filer unit check; changes for "
-          + ", ".join(f"{q} {len(v)} rows" for q, v in sorted(per_quarter.items())))
+          + ", ".join(f"{q} {per_quarter.n[q] if isinstance(per_quarter, SpillRows) else len(per_quarter[q])} rows"
+                      for q in sorted(per_quarter)))
+    if isinstance(per_quarter, SpillRows):
+        print(f"moves: change rows spilled to disk: {sum(p.stat().st_size for p in per_quarter.dir.glob('*')):,} bytes",
+              flush=True)
     # Last: it reuses this run's per-filer state (LATEST, CLS, HLQ...) for each past quarter.
     if os.environ.get("SCOPE", "full") == "full" and os.environ.get("COPYBOOK_HQ", "1") == "1":
         # Free this run's ~8M change rows and per-filer state first: a full run already peaks near the runner's 16 GB
@@ -1881,6 +1972,9 @@ def main() -> int:
         shards.clear()
         gc.collect()
         write_quarters(types, curated, filers, PARITY.get("quarter"))
+    if isinstance(per_quarter, SpillRows):
+        import shutil
+        shutil.rmtree(per_quarter.dir, ignore_errors=True)
     return 0
 
 

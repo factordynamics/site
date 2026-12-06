@@ -1068,7 +1068,8 @@ class OlderQuarterChangesTest(unittest.TestCase):
             (data / "fb" / "_prior" / "2025Q4.json.gz").write_bytes(gzip.compress(json.dumps(
                 {"0000000001": bk("2025Q4", "q0", [("624756102", 100, 1000), ("CCCCCC101", 5, 50)])}).encode()))
             per = {}
-            with mock.patch.multiple(moves, DATA=data, PRIOR=data / "fb" / "_prior", CONS={}, SECS={}, ACCEPTED={}):
+            with mock.patch.multiple(moves, DATA=data, PRIOR=data / "fb" / "_prior", CONS={}, SECS={}, ACCEPTED={},
+                                     HQ_MIN_BOOKS=1):
                 n = moves.older_changes([{"cik": "0000000001", "quarter": "2026Q3"}], {}, per, lambda c, rec, r: r["change"])
                 q1 = json.loads((data / "fq" / "2026Q1" / "0000000001.json").read_text())
                 q2 = json.loads((data / "fq" / "2026Q2" / "0000000001.json").read_text())
@@ -1081,6 +1082,93 @@ class OlderQuarterChangesTest(unittest.TestCase):
         self.assertEqual((r1["BBBBBB101"]["change"], r1["CCCCCC101"]["change"]), ("new", "exited"))
         self.assertEqual(rows(q2)["BBBBBB101"]["change"], "exited")  # Q2 against stored Q1, not the prior store
         self.assertEqual(sorted(per), ["2026Q1", "2026Q2"])
+
+
+class MovesMemoryTest(unittest.TestCase):
+    """Dec 6: N1's moves.py passed the 18 GB guard. A 7-book straggler folder (fb/2024Q1) was taken as the oldest
+    quarter, which loaded SEC's whole 2023Q4 set as its prior and left 2024Q4 without one; and every quarter's change
+    rows sat in RAM."""
+
+    def test_a_straggler_folder_is_not_the_oldest_quarter(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import moves
+        cols = ["ticker", "issuer", "title", "cusip", "put_call", "shares", "value", "shares_type"]
+        bk = lambda cik, q, rows: {"ok": True, "cik": cik, "quarter": q, "accession": f"{cik}-{q}", "columns": cols,
+                                   "rows": [[None, c, "COM", c, None, sh, v, "SH"] for c, sh, v in rows]}
+        x = "0000000001"
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            for q, n in (("2024Q1", 7), ("2024Q4", 12), ("2025Q1", 12)):
+                (data / "fb" / q).mkdir(parents=True)
+                for i in range(2, n + 1):  # other filers, each with its latest book here
+                    cik = f"{i:010d}" if q != "2024Q1" else f"9{i:09d}"
+                    (data / "fb" / q / f"{cik}.json").write_text(json.dumps(bk(cik, q, [("AAAAAA101", 1, 10)])))
+            # X files every quarter (2024Q1 too, so the old rule needed a prior for that straggler); latest is 2025Q2.
+            for q, sh in (("2024Q1", 50), ("2024Q4", 120), ("2025Q1", 150)):
+                (data / "fb" / q / f"{x}.json").write_text(json.dumps(bk(x, q, [("624756102", sh, sh * 10)])))
+            asked = []
+
+            def prior(q):
+                asked.append(q)
+                return {x: bk(x, q, [("624756102", 100, 1000)])} if q == "2024Q3" else {}
+            shards = [{"cik": x, "quarter": "2025Q2"}] + [{"cik": f"{i:010d}", "quarter": "2025Q1"} for i in range(2, 13)]
+            with mock.patch.multiple(moves, DATA=data, PRIOR=data / "fb" / "_prior", CONS={}, SECS={}, ACCEPTED={},
+                                     HQ_MIN_BOOKS=10, prior_books=prior):
+                moves.older_changes(shards, {}, {}, lambda c, rec, r: r["change"])
+                q4 = json.loads((data / "fq" / "2024Q4" / f"{x}.json").read_text())
+                self.assertFalse((data / "fq" / "2024Q1").exists())
+        self.assertEqual(asked, ["2024Q3"])  # never 2023Q4
+        self.assertEqual(q4["prev_quarter"], "2024Q3")
+        row = dict(zip(q4["columns"], q4["rows"][0]))
+        self.assertEqual((row["change"], row["prev_shares"]), ("added", 100))
+
+    def test_spilled_rows_write_the_same_changes_and_parity(self):
+        import contextlib, io, tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import moves
+        n = len(moves.CHANGE_COLUMNS)
+
+        def row(i, q):
+            r = [None] * n
+            r[0], r[5], r[8], r[9] = f"{i % 7:010d}", f"{['037833', '594918', '30233Q'][i % 3]}10{i % 2}", None, \
+                ["new", "added", "trimmed", "exited"][i % 4]
+            r[13], r[14], r[17] = i * 1000, (i - 40) * 137.5 if i % 5 else None, {"q": q, "i": i} if i % 9 == 0 else "x"
+            r[19], r[21] = (["A", 1, None, 2.5] if i % 11 == 0 else None), 1 / (i + 3)
+            return r
+        rows = [(q, row(i, q)) for i in range(90) for q in ("2025Q4", "2026Q2", "2026Q3")]
+        hlq = {f"{i:010d}": q for i, q in zip(range(7), ["2026Q3", "2026Q2"] * 4)}
+        counted = {(f"{i % 7:010d}", f"{c}10{j}"): (1, "x", "y") for i in range(7) for c in ("037833", "594918", "30233Q")
+                   for j in (0, 1)}
+        outs = []
+        with tempfile.TemporaryDirectory() as d:
+            for kind in ("memory", "disk"):
+                data = Path(d) / kind
+                with mock.patch.multiple(moves, DATA=data, HLQ=hlq, COUNTED=counted, REPRICED={},
+                                         NETQ={"037833": {"2026Q3": 5.0}, "594918": {"2026Q2": 1.0}},
+                                         NETS={"037833": ("2026Q3", 5.0), "30233Q": ("2026Q2", 7.0)}), \
+                        mock.patch.object(moves.SpillRows, "FLUSH", 7):
+                    per = {} if kind == "memory" else moves.SpillRows(data / ".spill" / "changes")
+                    for q, r in rows[:200]:
+                        per.setdefault(q, []).append(list(r))
+                    for q in per:  # main()'s redo: a filer's rows replaced after hl/
+                        per[q] = [r for r in per[q] if r[0] != "0000000003"]
+                    for q, r in rows[200:]:
+                        per.setdefault(q, []).append(list(r))
+                    gate = moves.parity_gate(per)
+                    moves.write_changes(per)
+                    log = io.StringIO()
+                    with contextlib.redirect_stdout(log):
+                        moves.net_parity(per)
+                    files = {p.name: p.read_bytes() for p in sorted((data / "changes").glob("*.json"))}
+                    outs.append((gate, files, log.getvalue()))
+                    if kind == "disk":
+                        self.assertGreater(len(list((data / ".spill" / "changes").glob("*.gz"))), 0)
+        self.assertEqual(sorted(outs[0][1]), ["2025Q4.json", "2026Q2.json", "2026Q3.json"])
+        self.assertTrue(outs[0][0])  # the fixture's gate has issuers off, so a wrong sum would show
+        self.assertEqual(outs[1], outs[0])
 
 
 class BulkExportTest(unittest.TestCase):
