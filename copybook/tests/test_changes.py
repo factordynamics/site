@@ -1622,3 +1622,77 @@ class StableStampsTest(unittest.TestCase):
         self.assertEqual(first, ("2026-12-05T07:00:00Z", "2026-12-05T07:00:00Z"))
         self.assertEqual(rerun, ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z"))
         self.assertEqual(changed, ("2026-12-05T11:00:00Z", "2026-12-05T11:00:00Z"))
+
+    def rerun_with_enrich(self, modules, run):
+        """run() twice, as two sweeps an hour apart on the same input, with every module on the same clock."""
+        from contextlib import ExitStack
+        from unittest import mock
+        out = []
+        for stamp in self.STAMPS[:2]:
+            with ExitStack() as stack:
+                for module in modules:
+                    stack.enter_context(mock.patch.object(module, "datetime", self.clock(stamp), create=True))
+                out.append(run())
+        return out
+
+    def test_index_and_splits_rerun_through_enrich(self):
+        """Dec 6: a sweep runs build.py (index.json, splits.json), then enrich.py, which adds ticker, display_name and
+        sector to their rows. The next run compared its un-enriched document with that file, so content_changed_at and
+        splits.json's generated_at moved every sweep. A rerun on the same input keeps both; index.json's and books.json's
+        generated_at still move."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import books, enrich, splits
+        held = {"issuer": "NVIDIA CORPORATION", "title": "COM", "cusip": "67066G104", "ticker": "NVDA", "value": 10,
+                "total_value": 10, "weight": 1.0, "put_call": None, "num_investors": 0, "held_by": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "securities.json").write_text(json.dumps(
+                {"67066G104": {"ticker": "NVDA", "name": "NVIDIA", "sector": "Information Technology"}}))
+            (data / "roster.json").write_text(json.dumps({"funds": []}))
+
+            def run():
+                p = self.payload(copycat={"total_value": 10, "holdings": [held], "num_positions": 1, "num_investors": 1})
+                build.write_json(p)
+                splits.update({}, {}, {})  # build.py's split step: FILED's rows carry a cusip and a ticker
+                enrich.main()
+                books.main()
+                idx = json.loads((data / "index.json").read_text())
+                return (idx["generated_at"], idx["content_changed_at"], idx["copycat_top"][0].get("sector"),
+                        json.loads((data / "splits.json").read_text())["generated_at"],
+                        json.loads((data / "books.json").read_text())["generated_at"])
+            with mock.patch.object(build, "DATA", data), mock.patch.multiple(splits, PATH=data / "splits.json", DATA=data), \
+                    mock.patch.multiple(enrich, DATA=data, load_cache=lambda: {}), \
+                    mock.patch.multiple(books, DATA=data, ROSTER=data / "roster.json"):
+                first, rerun = self.rerun_with_enrich((build, splits, enrich, books), run)
+        self.assertEqual(first[2], "Information Technology")  # the enriched row is what is published
+        self.assertEqual(rerun[:4], ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z", "Information Technology",
+                                     "2026-12-05T07:00:00+00:00"))
+        self.assertEqual(rerun[4], "2026-12-05T09:00:00Z")
+
+    def test_events_json_rerun_through_enrich(self):
+        """Dec 6: enrich.py runs before events.py and rewrote the last events.json (class names and sectors, tickers),
+        so events.py compared its stream with a different file and moved updated_at every sweep."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import enrich, events
+        ev = {"id": "e1", "kind": "13d", "filing_date": "2099-12-01", "cusip": "67066G104", "ticker": "NVDA",
+              "issuer": "NVIDIA CORP", "classes": [{"cusip": "67066G104", "ticker": "NVDA"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "index.json").write_text(json.dumps({"managers": [{"slug": "nb", "cik": "1", "quarter": "2026Q3"}]}))
+            (data / "securities.json").write_text(json.dumps(
+                {"67066G104": {"ticker": "NVDA", "name": "NVIDIA", "sector": "Information Technology"}}))
+
+            def run():
+                enrich.main()  # the sweep's order: enrich.py, then events.py
+                events.main()
+                return (data / "events.json").read_bytes(), (data / "events" / "nb.json").read_bytes()
+            with mock.patch.multiple(events, DATA=data, EVENTS=data / "events", fetch_submissions=lambda cik: {},
+                                     manager_events=lambda *a: ([json.loads(json.dumps(ev))], "2026-09-30", False),
+                                     load_securities=lambda: ({}, {}), enrich=lambda *a: True), \
+                    mock.patch.multiple(enrich, DATA=data, load_cache=lambda: {}):
+                first, rerun = self.rerun_with_enrich((events, enrich), run)
+        self.assertEqual(rerun, first)

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,8 +26,19 @@ from ingest.securities import UNCLASSIFIED, clean_name, uncut
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
-SKIP = {"books.json", "universe.json", "filers.json", "alerts.json", "cusip_map.json", "securities.json", "issuers.json", "amendments.json", "notices.json", "status.json"}
+# events.json: events.py rewrites it after this step, so a walk here never reached the bucket; it only made events.py's
+# unchanged-content check see a different file every run and move updated_at (Dec 6).
+SKIP = {"books.json", "universe.json", "filers.json", "alerts.json", "cusip_map.json", "securities.json", "issuers.json",
+        "amendments.json", "notices.json", "status.json", "events.json"}
 FIELDS = ("ticker", "display_name", "sector")
+
+
+def enrich_doc(doc: dict, data: Path) -> None:
+    """What main() would add to doc, before its writer compares it with the file on disk (build.py's index.json,
+    splits.py's splits.json). Without it the writer compared its un-enriched document with last run's enriched file,
+    so the stamp kept for unchanged content (content_changed_at, splits generated_at) moved every run (Dec 6)."""
+    secs_path = data / "securities.json"
+    walk(doc, json.loads(secs_path.read_text()) if secs_path.exists() else {}, load_cache())
 
 
 def lookup(secs: dict, figi: dict, cusip: str, issuer: str | None = None) -> tuple:
@@ -248,6 +260,12 @@ def main() -> int:
         text = path.read_text()
         obj = json.loads(text)
         if walk(obj, secs, figi):
+            # Its writer enriched it already (enrich_doc), so this is new security data since (full runs: securities.py
+            # runs between build.py and here): a content change, so its unchanged-content stamp moves too.
+            if path.name == "index.json" and obj.get("content_changed_at"):
+                obj["content_changed_at"] = obj.get("generated_at") or obj["content_changed_at"]
+            elif path.name == "splits.json" and obj.get("generated_at"):
+                obj["generated_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
             compact = "\n" not in text.strip()
             path.write_text((json.dumps(obj, separators=(",", ":")) if compact else json.dumps(obj, indent=1)) + "\n")
             n += 1

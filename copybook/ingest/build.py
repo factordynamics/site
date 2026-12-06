@@ -2329,6 +2329,9 @@ def write_json(payload: dict) -> None:
     # generated_at is liveness and moves every run (the API's curated_stale_since, /status/, holdterm); content_changed_at
     # moves only when the rest of index.json changes, so the site keepalive can skip rebuilding for a stamp-only run.
     stamps = ("generated_at", "data_built_at", "build_id", "content_changed_at")
+    from ingest.enrich import enrich_doc  # here: enrich imports bulk, which imports this module
+    index = json.loads(json.dumps(index))  # a copy: the walk must not change payload's rows
+    enrich_doc(index, DATA)  # compared and written as enrich.py leaves it, so a rerun matches
     try:
         old = json.loads((DATA / "index.json").read_text())
     except (OSError, ValueError):

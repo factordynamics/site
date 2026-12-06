@@ -320,6 +320,8 @@ def update(transitions: dict[tuple[str, str], dict[str, tuple[dict, dict]]], iss
     doc["rule"] = ("A k-for-1 split is detected when filers holding the stock in both quarters cluster at an exact "
                    "share ratio of k (and the price moves by about 1/k), and SEC XBRL shares outstanding does not "
                    "contradict it. Earlier quarters' share counts are multiplied by k in all change math.")
+    from ingest.enrich import enrich_doc  # here: enrich imports bulk, which imports build, which imports this module
+    enrich_doc(doc, DATA)  # compared and written as enrich.py leaves it, so a rerun keeps generated_at
     write_stamped(PATH, doc, ("generated_at",), indent=1)
     return table(doc)
 
