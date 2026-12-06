@@ -326,7 +326,10 @@ def read(path: Path) -> dict | None:
 
 
 def write(path: Path, body: dict) -> bool:
-    text = json.dumps(body, separators=(",", ":")) + "\n"
+    return write_text(path, json.dumps(body, separators=(",", ":")) + "\n")
+
+
+def write_text(path: Path, text: str) -> bool:
     if path.exists() and path.read_text() == text:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -390,6 +393,33 @@ CHANGE_COLUMNS = ("cik", "slug", "filer_name", "curated", "type", "cusip", "tick
                   "shares_basis", "cusip_pair", "filed_cusip", "filed_price", "matched_cusip", "unreliable",
                   "held_reason")  # "contracts": an option line filed in contracts, shares x100 (BNP Paribas FM)
 CHANGES_MAX = 20_000  # largest |value_delta| per quarter; the Worker parses the whole file
+
+
+class StagedFiles:
+    """write_holders' output files, serialized to a staging folder as they are built and written into place only
+    once its gates pass (commit), or dropped (discard). Holding every hl/ and hlf/ body in RAM until the gate took a
+    full run's moves.py from 8 GB to past 16 GB (measurement, Dec 6)."""
+
+    def __init__(self, folder: Path):
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        self.dir, self.files = folder, []
+
+    def add(self, path: Path, body: dict) -> None:
+        staged = self.dir / f"{len(self.files)}.json"
+        staged.write_text(json.dumps(body, separators=(",", ":")) + "\n")
+        self.files.append((path, staged))
+
+    def commit(self) -> None:
+        for path, staged in self.files:
+            write_text(path, staged.read_text())
+        self.discard()
+
+    def discard(self) -> None:
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.files = []
 
 
 class SpillRows:
@@ -1358,7 +1388,8 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         del SPLIT[code]
     CLASS_PARITY_OFF.clear()
     per_class: dict[str, list] = {}  # cusip9 -> [(hlc/ row, filer type, period, in its top 10, prior known)]
-    pending, worth = [], {}  # every hl/ and hlf/ file, written only once the class-sum ceiling passes
+    # every hl/ and hlf/ file, on disk until the class-sum ceiling passes
+    pending, worth = StagedFiles(DATA / ".spill" / "holders"), {}
     out, full = (None, quarter_dir) if quarter_dir else (DATA / "hl", DATA / "hlf")
     if out:
         out.mkdir(exist_ok=True)
@@ -1547,10 +1578,10 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         body = {"issuer": code, "tickers": tickers, "counts": counts, **lenses, "columns": cols, "rows_total": len(rows)}
         written.add(name)
         worth[code] = sum(r[8] or 0 for r in rows)
-        pending.append((full / name, {**body, "rows": rows}))
+        pending.add(full / name, {**body, "rows": rows})
         if tickers and out:
             keep.add(name)
-            pending.append((out / name, {**body, "rows": rows[:HOLDERS_TOP]}))
+            pending.add(out / name, {**body, "rows": rows[:HOLDERS_TOP]})
             top = {r[0] for r in [r for r in rows if raw[r[0]] > 0][:SITE_TOP]}
             site[code] = [[r[0], r[5], raw[r[0]], r[8], r[11], r[10], deltas[r[0]], int(code in top10.get(r[0], ()))]
                           for r in rows if r[0] in top or r[3] in LENSES["smart"]]
@@ -1568,13 +1599,16 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         print(f"::error::moves: {quarter_dir.name}: {len(GATE_OFF)} issuers' net or counts differ from their rows "
               f"(first {GATE_OFF[:1]}); {len(CLASS_SUM_OFF)} class-sum mismatches ({len(bad_top)} in top-100): "
               f"quarter not written", flush=True)
+        pending.discard()
         return -1
     if GATE_OFF:
+        pending.discard()
         write(refused, {"reason": "net or counts differ from the rows", "issuers": GATE_OFF[:200]})
         print(f"::error::moves: {len(GATE_OFF)} issuers' net or counts differ from their rows "
               f"(first {GATE_OFF[0]}): hl/ and hlr/ not rewritten; gate.py fails this run", flush=True)
         return 0
     if len(CLASS_SUM_OFF) > CLASS_SUM_MAX or bad_top:
+        pending.discard()
         write(refused, {"reason": "class_sum_mismatch ceiling", "max": CLASS_SUM_MAX, "rows": CLASS_SUM_OFF[:200],
                         "top100": bad_top})
         print(f"::error::moves: {len(CLASS_SUM_OFF)} multi-class rows' value_delta differ from their classes "
@@ -1582,8 +1616,7 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         return 0
     if not quarter_dir:
         refused.unlink(missing_ok=True)
-    for path, body in pending:
-        write(path, body)
+    pending.commit()
     for p in out.glob("*.json") if out else ():
         if p.name not in keep and p.name != "index.json":
             p.unlink()

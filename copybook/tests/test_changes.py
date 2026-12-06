@@ -1170,6 +1170,74 @@ class MovesMemoryTest(unittest.TestCase):
         self.assertTrue(outs[0][0])  # the fixture's gate has issuers off, so a wrong sum would show
         self.assertEqual(outs[1], outs[0])
 
+    def test_staged_holder_files_match_the_in_memory_path(self):
+        """Dec 6 measurement: write_holders held every hl/ and hlf/ body in RAM until its gate passed (8 GB to past
+        16 GB). Staged on disk, hl/, hlf/ and hlc/ must be byte-identical to holding them in memory, with filers whose
+        latest books are three different quarters and issuers held across them (share classes, so hlc/ is written)."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import moves
+        line = lambda cusip, t, sh, ps, v, pv, ch: {"cusip": cusip, "ticker": t, "title": "CL A" if t.endswith("A") else "COM",
+                                                    "put_call": None, "shares_type": "SH", "shares": sh, "prev_shares": ps,
+                                                    "value": v, "prev_value": pv, "change": ch, "value_delta_basis": "trade",
+                                                    "value_delta": (sh - ps) * v / sh if sh else -pv}
+        brk = lambda a, b: [line("084670108", "BRK.A", a, a - 10, a * 747005, (a - 10) * 700000, "added"),
+                            line("084670702", "BRK.B", b, b + 100, b * 497.95, (b + 100) * 466.0, "trimmed")
+                            | {"title": "CL B"}]
+        books = {  # cik: (latest quarter, lines)
+            "0000000001": ("2026Q3", brk(700, 9000) + [line("02079K305", "GOOGL", 1000, 900, 344080, 300000, "added")]),
+            "0000000002": ("2026Q2", brk(300, 4000) + [line("02079K107", "GOOG", 500, 800, 170370, 270000, "trimmed")]),
+            "0000000003": ("2026Q1", brk(50, 0) + [line("02079K305", "GOOGL", 0, 200, 0, 60000, "exited"),
+                                                    line("594918104", "MSFT", 1200, 1000, 1200 * 517.0, 1000 * 495.0, "added")]),
+        }
+
+        class InMemory:  # the old path: every body held until the gate, then written
+            def __init__(self, folder):
+                self.files = []
+
+            def add(self, path, body):
+                self.files.append((path, body))
+
+            def commit(self):
+                for path, body in self.files:
+                    moves.write(path, body)
+
+            def discard(self):
+                self.files = []
+
+        outs = []
+        saved = (moves.DATA, dict(moves.LATEST), dict(moves.PERIOD), dict(moves.FILING))
+        try:
+            for staged in (None, InMemory):
+                with tempfile.TemporaryDirectory() as d:
+                    moves.DATA = Path(d)
+                    moves.LATEST.clear()
+                    moves.LATEST.update({c: rows for c, (_, rows) in books.items()})
+                    moves.PERIOD.update({c: q for c, (q, _) in books.items()})
+                    shards = [{"cik": c, "name": c, "quarter": q, "accession": f"x-{c}", "filing_date": "2026-11-10"}
+                              for c, (q, _) in books.items()]
+                    with mock.patch.object(moves, "StagedFiles", staged) if staged else mock.patch.object(moves, "DATA", Path(d)), \
+                            mock.patch.object(moves, "sec_mf_tickers", lambda: set()):  # no SEC request from a test
+                        moves.write_holders(shards, {}, {}, {})
+                    files = {str(p.relative_to(d)): p.read_bytes() for t in ("hl", "hlf", "hlc")
+                             for p in sorted((Path(d) / t).rglob("*.json"))}
+                    self.assertFalse((Path(d) / ".spill" / "holders").exists())  # staging cleaned up
+                    outs.append(files)
+        finally:
+            moves.DATA = saved[0]
+            for g, v in zip((moves.LATEST, moves.PERIOD, moves.FILING), saved[1:]):
+                g.clear()
+                g.update(v)
+        staged_files, memory_files = outs
+        self.assertTrue(any(k.startswith("hlc/") for k in staged_files))
+        # The rows each holder file must carry, counted from the fixture: a dropped row fails here as well as below.
+        brk_rows = json.loads(staged_files["hlf/084670.json"])
+        self.assertEqual(sorted(r[0] for r in brk_rows["rows"]), sorted(books))
+        self.assertEqual({dict(zip(brk_rows["columns"], r))["period"] for r in brk_rows["rows"]}, {"2026Q1", "2026Q2", "2026Q3"})
+        self.assertEqual(len(json.loads(staged_files["hlf/02079K.json"])["rows"]), 3)
+        self.assertEqual(staged_files, memory_files)
+
 
 class BulkExportTest(unittest.TestCase):
     def test_bulk_rows_are_the_rows_v1_serves(self):
