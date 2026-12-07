@@ -482,6 +482,34 @@ class SpillRows:
     def get(self, q: str, default=None):
         return self[q] if q in self.n else default
 
+    def rows(self, q: str):
+        """A quarter's rows one at a time, so a reader never holds the whole quarter (Dec 6: parity_gate's whole-quarter
+        lists took moves.py past 18 GB)."""
+        import gzip
+        if q not in self.n:
+            return
+        self._flush(q)
+        if self._path(q).exists():
+            with gzip.open(self._path(q), "rt") as f:
+                for line in f:
+                    yield json.loads(line)
+
+    def keep(self, q: str, pred) -> None:
+        """Drops a quarter's rows that fail pred, line by line through a temporary file."""
+        import gzip
+        self._flush(q)
+        src = self._path(q)
+        if not src.exists():
+            return
+        tmp, n = self.dir / f"{q}.keep.gz", 0
+        with gzip.open(src, "rt") as f, gzip.open(tmp, "wt", compresslevel=1) as out:
+            for line in f:
+                if pred(json.loads(line)):
+                    out.write(line)
+                    n += 1
+        tmp.replace(src)
+        self.n[q] = n
+
     def __contains__(self, q) -> bool:
         return q in self.n
 
@@ -503,13 +531,26 @@ class SpillRows:
         self.dir.mkdir(parents=True)
 
 
+def quarter_rows(per_quarter, q: str):
+    """A quarter's change rows: streamed from disk in a full run (SpillRows), the in-memory list in a curated run."""
+    return per_quarter.rows(q) if isinstance(per_quarter, SpillRows) else iter(per_quarter.get(q, []))
+
+
+def keep_rows(per_quarter, q: str, pred) -> None:
+    """Keeps a quarter's change rows that pass pred (main's redo), without loading a spilled quarter whole."""
+    if isinstance(per_quarter, SpillRows):
+        per_quarter.keep(q, pred)
+    else:
+        per_quarter[q] = [r for r in per_quarter[q] if pred(r)]
+
+
 def net_parity(per_quarter: dict[str, list[list]]) -> None:
     """hl/ counts.net (canonical) against the sum of the same quarter's changes/ rows per issuer (no options), so the
     two can't drift unseen. Logs the gap and its largest issuers; changes/ rows carry no title, so a preferred's
     trades count there and not in hl/."""
     sums: dict[str, float] = {}
     for q in {nq for nq, _ in NETS.values() if nq}:
-        for r in per_quarter.get(q, []):
+        for r in quarter_rows(per_quarter, q):
             c = linked(r[5])
             if not r[8] and len(c) >= 6 and NETS.get(c[:6], (None,))[0] == q and not debt_cusip(c):
                 sums[c[:6]] = sums.get(c[:6], 0) + (r[14] or 0)
@@ -554,8 +595,8 @@ def parity_gate(per_quarter: dict[str, list[list]]) -> list:
     """Hard gate (lead, Nov 11): per issuer and period, hl/ net equals the sum of the counted changes/ rows of the
     lines hl/ reads. Returns the issuers where it doesn't."""
     sums: dict[str, dict] = {}
-    for q, rs in per_quarter.items():
-        for r in rs:
+    for q in per_quarter:
+        for r in quarter_rows(per_quarter, q):
             k = (r[0], linked(r[5]))
             if r[14] is not None and not r[8] and HLQ.get(r[0]) == q and (COUNTED.get(k) or (None,))[0] is not None:
                 d = sums.setdefault(k[1][:6], {})
@@ -566,10 +607,20 @@ def parity_gate(per_quarter: dict[str, list[list]]) -> list:
 
 def write_changes(per_quarter: dict[str, list[list]]) -> None:
     """changes/{quarter}.json: every filer's moves in a report period (paid; R2 for /v1/changes)."""
-    for q, rows in per_quarter.items():
-        rows.sort(key=lambda r: -abs(r[14] if r[14] is not None else (r[13] or 0)))  # held rows by position size
+    import heapq
+    for q in per_quarter:
+        total = [0]
+
+        def counted(rows):
+            for r in rows:
+                total[0] += 1
+                yield r
+        # The CHANGES_MAX largest, held rows by position size. heapq.nsmallest is sorted(...)[:n] holding n rows: equal
+        # keys keep their input order, as the stable full sort did (lead, Dec 7).
+        rows = heapq.nsmallest(CHANGES_MAX, counted(quarter_rows(per_quarter, q)),
+                               key=lambda r: -abs(r[14] if r[14] is not None else (r[13] or 0)))
         write(DATA / "changes" / f"{q}.json", {
-            "quarter": q, "rows_total": len(rows), "rows_kept": min(len(rows), CHANGES_MAX),
+            "quarter": q, "rows_total": total[0], "rows_kept": min(total[0], CHANGES_MAX),
             "note": "new, added, trimmed and exited positions of every 13F filer against its previous quarter, "
                     "split-adjusted, whole USD; the largest by |value_delta| when rows_total exceeds rows_kept",
             "columns": list(CHANGE_COLUMNS), "rows": rows[:CHANGES_MAX]})
@@ -1936,7 +1987,7 @@ def main() -> int:
     DEFER.clear()
     redo = {(HLQ[cik], cik) for cik in LATEST if cik in HLQ}
     for q in per_quarter:
-        per_quarter[q] = [r for r in per_quarter[q] if (q, r[0]) not in redo]
+        keep_rows(per_quarter, q, lambda r: (q, r[0]) not in redo)
     for q, cik in sorted(redo):
         rec = {"name": recs.get(cik, {}).get("name")} | (FILING.get(cik) or filing(recs.get(cik, {})))
         for r in align(cik, LATEST[cik]):

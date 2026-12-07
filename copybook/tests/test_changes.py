@@ -1154,7 +1154,7 @@ class MovesMemoryTest(unittest.TestCase):
                     for q, r in rows[:200]:
                         per.setdefault(q, []).append(list(r))
                     for q in per:  # main()'s redo: a filer's rows replaced after hl/
-                        per[q] = [r for r in per[q] if r[0] != "0000000003"]
+                        moves.keep_rows(per, q, lambda r: r[0] != "0000000003")
                     for q, r in rows[200:]:
                         per.setdefault(q, []).append(list(r))
                     gate = moves.parity_gate(per)
@@ -1169,6 +1169,40 @@ class MovesMemoryTest(unittest.TestCase):
         self.assertEqual(sorted(outs[0][1]), ["2025Q4.json", "2026Q2.json", "2026Q3.json"])
         self.assertTrue(outs[0][0])  # the fixture's gate has issuers off, so a wrong sum would show
         self.assertEqual(outs[1], outs[0])
+
+    def test_changes_keep_the_full_sort_on_ties(self):
+        """write_changes keeps the CHANGES_MAX largest rows with a running top-k (lead, Dec 7): it must write exactly what
+        the old stable full sort wrote, ties included. Equal |value_delta| in two quarters, across the cutoff, in an
+        input order unlike any field's order, so a heap that breaks ties another way writes other rows."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import moves
+        n = len(moves.CHANGE_COLUMNS)
+        deltas = [500, -300, 300, 300, -300, 300, 100, -300, 300, 50, None, -300]  # five tie at 300 around the cutoff of 4
+
+        def row(i, q, d):
+            r = [None] * n
+            r[0], r[5], r[9], r[13], r[14] = f"{(7 * i) % 12:010d}", f"{i:06d}100", "added", 300 if d is None else 9, d
+            r[15] = f"{q}-{i}"
+            return r
+        rows = {q: [row(i, q, d) for i, d in enumerate(deltas if q == "2026Q3" else deltas[::-1])] for q in ("2026Q2", "2026Q3")}
+        key = lambda r: -abs(r[14] if r[14] is not None else (r[13] or 0))
+        expected = {q: sorted(rs, key=key)[:4] for q, rs in rows.items()}  # the old write_changes: stable sort, then cut
+        for q in expected:
+            self.assertEqual(sum(abs(r[14] or r[13]) == 300 for r in expected[q]), 3)  # the cut falls inside the tie
+        with tempfile.TemporaryDirectory() as d:
+            for kind in ("memory", "disk"):
+                data = Path(d) / kind
+                with mock.patch.multiple(moves, DATA=data, CHANGES_MAX=4), mock.patch.object(moves.SpillRows, "FLUSH", 3):
+                    per = {} if kind == "memory" else moves.SpillRows(data / ".spill" / "changes")
+                    for q, rs in rows.items():
+                        for r in rs:
+                            per.setdefault(q, []).append(list(r))
+                    moves.write_changes(per)
+                for q in rows:
+                    got = json.loads((data / "changes" / f"{q}.json").read_text())
+                    self.assertEqual((got["rows"], got["rows_total"], got["rows_kept"]), (expected[q], 12, 4), (kind, q))
 
     def test_staged_holder_files_match_the_in_memory_path(self):
         """Dec 6 measurement: write_holders held every hl/ and hlf/ body in RAM until its gate passed (8 GB to past
