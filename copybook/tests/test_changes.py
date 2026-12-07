@@ -1238,6 +1238,74 @@ class MovesMemoryTest(unittest.TestCase):
         self.assertEqual(len(json.loads(staged_files["hlf/02079K.json"])["rows"]), 3)
         self.assertEqual(staged_files, memory_files)
 
+    def test_released_holder_tables_leave_the_later_steps_unchanged(self):
+        """Dec 6 measurement: write_holders' tables stayed in memory through parity_gate. release_holder_tables frees
+        only what the later steps don't read: parity_gate, write_changes and net_parity give the same output after it."""
+        import contextlib, io, tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import moves
+        line = lambda cusip, t, sh, ps, v, pv, ch: {"cusip": cusip, "ticker": t, "title": "CL A" if t.endswith("A") else "COM",
+                                                    "put_call": None, "shares_type": "SH", "shares": sh, "prev_shares": ps,
+                                                    "value": v, "prev_value": pv, "change": ch, "value_delta_basis": "trade",
+                                                    "value_delta": (sh - ps) * v / sh if sh else -pv}
+        books = {
+            "0000000001": ("2026Q3", [line("084670108", "BRK.A", 700, 690, 700 * 747005, 690 * 700000, "added"),
+                                      line("084670702", "BRK.B", 9000, 9100, 9000 * 497.95, 9100 * 466.0, "trimmed") | {"title": "CL B"},
+                                      line("02079K305", "GOOGL", 1000, 900, 344080, 300000, "added")]),
+            "0000000002": ("2026Q2", [line("084670702", "BRK.B", 4000, 4100, 4000 * 497.95, 4100 * 466.0, "trimmed") | {"title": "CL B"},
+                                      line("02079K107", "GOOG", 500, 800, 170370, 270000, "trimmed")]),
+            "0000000003": ("2026Q1", [line("594918104", "MSFT", 1200, 1000, 1200 * 517.0, 1000 * 495.0, "added")]),
+        }
+        n = len(moves.CHANGE_COLUMNS)
+
+        def change_row(cik, r):
+            row = [None] * n
+            row[0], row[5], row[8], row[9], row[13], row[14] = cik, r["cusip"], None, r["change"], round(r["value"]), \
+                round(r["value_delta"])
+            return row
+
+        def later_steps(data):
+            per = {}
+            for cik, (q, rows) in books.items():
+                for r in rows:
+                    per.setdefault(q, []).append(change_row(cik, r))
+            per["2026Q3"][-1][14] += 1000  # one issuer off, so the gate's result depends on NETQ, HLQ and COUNTED
+            gate = moves.parity_gate(per)
+            moves.write_changes(per)
+            log = io.StringIO()
+            with contextlib.redirect_stdout(log):
+                moves.net_parity(per)
+            return gate, {p.name: p.read_bytes() for p in sorted((data / "changes").glob("*.json"))}, log.getvalue()
+
+        saved = (moves.DATA, dict(moves.LATEST), dict(moves.PERIOD), dict(moves.FILING))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                data = Path(d)
+                moves.DATA = data
+                moves.LATEST.clear()
+                moves.LATEST.update({c: rows for c, (_, rows) in books.items()})
+                moves.PERIOD.update({c: q for c, (q, _) in books.items()})
+                shards = [{"cik": c, "name": c, "quarter": q, "accession": f"x-{c}", "filing_date": "2026-11-10"}
+                          for c, (q, _) in books.items()]
+                with mock.patch.object(moves, "sec_mf_tickers", lambda: set()):
+                    moves.write_holders(shards, {}, {}, {})
+                self.assertTrue(moves.CLS and moves.COUNTED and moves.NETQ)
+                before = later_steps(data)
+                with mock.patch.object(moves, "COUNTED", {}):  # the comparison sees a table these steps do read
+                    self.assertNotEqual(later_steps(data)[0], before[0])
+                moves.release_holder_tables()
+                self.assertFalse(moves.CLS or moves.LINES or moves.BASIS or moves.SPLIT or moves.PAIRS or moves.FUNDS_NOW)
+                after = later_steps(data)
+        finally:
+            moves.DATA = saved[0]
+            for g, v in zip((moves.LATEST, moves.PERIOD, moves.FILING), saved[1:]):
+                g.clear()
+                g.update(v)
+        self.assertEqual(sorted(before[1]), ["2026Q1.json", "2026Q2.json", "2026Q3.json"])
+        self.assertEqual([g[0] for g in before[0]], ["02079K"])
+        self.assertEqual(after, before)
+
 
 class BulkExportTest(unittest.TestCase):
     def test_bulk_rows_are_the_rows_v1_serves(self):

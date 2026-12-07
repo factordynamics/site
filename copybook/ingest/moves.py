@@ -1668,6 +1668,18 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
     return len(keep)
 
 
+def release_holder_tables() -> None:
+    """Frees what only write_holders and its helpers read, once the holder index is written: per-class sums (CLS),
+    line and basis tallies, the class and fund splits and the CUSIP-pair markers. The steps after it read LATEST,
+    COUNTED, HLQ, NETQ, NETS and REPRICED, which stay. write_quarters clears and rebuilds all of these per quarter.
+    Dec 6 measurement: moves.py's anon went from 8 to 14.7 GB in write_holders and stayed there for parity_gate."""
+    import gc
+    for d in (CLS, LINES, BASIS, SPLIT, PAIRS):
+        d.clear()
+    FUNDS_NOW.clear()
+    gc.collect()
+
+
 def write_quality(shards: list[dict], curated: dict, filers: dict) -> dict:
     """quality.json (public, for /status/): every filer's latest-book lines the units guard held this run (no trade
     in $, out of every total: stock pages, hl/ net, /changes, Flow, /season/, alerts), by reason, with the filers
@@ -1915,6 +1927,7 @@ def main() -> int:
           + "; ".join(f"{o}->{v['new']} {v.get('ticker')} {v.get('filers')} filers" for o, v in build.cusip_links().items()),
           flush=True)
     print(f"moves: holder index for {write_holders(shards, types, curated, filers)} issuers", flush=True)
+    release_holder_tables()
     # changes/ and the filer views (fq/) of each filer's latest book from the same lines and holds as hl/ (lead, Nov 11):
     # held rows listed with change "unknown" and no $, counted rows with hl/'s trade.
     recs = {s["cik"]: s for s in shards}
