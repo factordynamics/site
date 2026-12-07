@@ -1696,3 +1696,50 @@ class StableStampsTest(unittest.TestCase):
                     mock.patch.multiple(enrich, DATA=data, load_cache=lambda: {}):
                 first, rerun = self.rerun_with_enrich((events, enrich), run)
         self.assertEqual(rerun, first)
+
+    def events_then_index(self, extra_runs):
+        """Sweeps on one index content: each run restamps index.json as build.py does for unchanged content (generated_at
+        moves, content_changed_at kept), then runs events.py. Returns (generated_at, content_changed_at) per run."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import events
+        ev = {"id": "e1", "kind": "13d", "filing_date": "2099-12-01"}
+        rows = [dict(ev)]
+        out = []
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            managers = [{"slug": "nb", "cik": "1", "quarter": "2026Q3"}]
+            with mock.patch.multiple(events, DATA=data, EVENTS=data / "events", fetch_submissions=lambda cik: {},
+                                     manager_events=lambda *a: ([dict(r) for r in rows], "2026-09-30", False),
+                                     load_securities=lambda: ({}, {}), enrich=lambda *a: True):
+                for i, stamp in enumerate(self.STAMPS):
+                    at = stamp[:19] + "Z"
+                    old = json.loads((data / "index.json").read_text()) if (data / "index.json").exists() else {}
+                    (data / "index.json").write_text(json.dumps(
+                        {"generated_at": at, "content_changed_at": old.get("content_changed_at") or at, "managers": managers},
+                        separators=(",", ":")) + "\n")
+                    if i in extra_runs:
+                        rows.append(ev | {"id": f"e{i + 2}"})
+                    with mock.patch.object(events, "datetime", self.clock(stamp)):
+                        events.main()
+                    idx = json.loads((data / "index.json").read_text())
+                    self.assertEqual(idx["managers"], managers)  # only the stamp changes
+                    out.append((idx["generated_at"], idx["content_changed_at"]))
+        return out
+
+    def test_unchanged_events_keep_content_changed_at(self):
+        """Dec 7: an events stream that only gets a new updated_at never moves index.json's content_changed_at, so the
+        site keepalive still skips quiet sweeps."""
+        self.assertEqual(self.events_then_index(extra_runs=()), [
+            ("2026-12-05T07:00:00Z", "2026-12-05T07:00:00Z"),
+            ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z"),
+            ("2026-12-05T11:00:00Z", "2026-12-05T07:00:00Z")])
+
+    def test_a_new_event_moves_content_changed_at(self):
+        """Dec 7: stock pages bake each stock's "since the 13F" list from the events, so a sweep that adds one moves
+        index.json's content_changed_at to its run, while the rest of index.json stays as it was."""
+        self.assertEqual(self.events_then_index(extra_runs=(2,)), [
+            ("2026-12-05T07:00:00Z", "2026-12-05T07:00:00Z"),
+            ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z"),
+            ("2026-12-05T11:00:00Z", "2026-12-05T11:00:00Z")])

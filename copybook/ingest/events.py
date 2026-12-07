@@ -445,7 +445,7 @@ def main() -> int:
     deadline = time.monotonic() + BUDGET_S
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     stream_floor = (date.today() - timedelta(days=STREAM_DAYS)).isoformat()
-    stream, summary = [], {}
+    stream, summary, changed = [], {}, False
     for m in managers:
         slug = m["slug"]
         path = EVENTS / f"{slug}.json"
@@ -480,7 +480,7 @@ def main() -> int:
             "events": events,
             "skipped": [{"id": e["id"], "skip": True, "filing_date": e["filing_date"]} for e in rows if e.get("skip")],
         }
-        write_stamped(path, payload, ("updated_at",))
+        changed |= write_stamped(path, payload, ("updated_at",))
         summary[slug] = {
             "count": len(events),
             "latest_filing_date": max((e["filing_date"] for e in events), default=None),
@@ -489,7 +489,7 @@ def main() -> int:
     stream.sort(key=lambda e: (e["filing_date"], e["id"]), reverse=True)
     for ev in stream:
         ev.pop("transactions", None)  # full detail stays in events/{slug}.json
-    write_stamped(DATA / "events.json", {
+    changed |= write_stamped(DATA / "events.json", {
         "updated_at": now,
         "rule": RULE,
         "window_days": STREAM_DAYS,
@@ -497,7 +497,19 @@ def main() -> int:
         "events": stream,
     }, ("updated_at",))
     print(f"events: {sum(s['count'] for s in summary.values())} since-13F events, {len(stream)} in the {STREAM_DAYS}-day stream")
+    if changed:
+        touch_index(index_path)
     return 0
+
+
+def touch_index(index_path) -> None:
+    """index.json's content_changed_at moves with the events too (lead, Dec 7): stock pages bake each stock's "since the
+    13F" list from them, and the site keepalive rebuilds only when content_changed_at moves. write_stamped's changed
+    flag ignores updated_at, so an unchanged events stream never moves it."""
+    index = json.loads(index_path.read_text())
+    if index.get("generated_at") and index.get("content_changed_at") != index["generated_at"]:
+        index_path.write_text(json.dumps(index | {"content_changed_at": index["generated_at"]}, separators=(",", ":")) + "\n")
+        print(f"events: changed; index.json content_changed_at moved to {index['generated_at']}")
 
 
 if __name__ == "__main__":
