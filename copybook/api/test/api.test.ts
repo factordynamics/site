@@ -1395,6 +1395,63 @@ describe('copybook api', () => {
     expect(await runScheduled(env, t0, SLOW_CRON)).toEqual({ skipped: "the 5-minute trigger is Cloudflare's; gene's minute runs everything" });
   });
 
+  it('SEC 429 backoff: company reads pause 2 minutes, a second 429 doubles the pause, 10 clean minutes end it; the feed is read every minute', async () => {
+    const { runScheduled } = await import('../src/alerts');
+    const base = globalThis.fetch;
+    let refuse = false;
+    let reads: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://www.sec.gov/cgi-bin/browse-edgar')) {
+        reads.push(new URL(url).searchParams.get('action')!);
+        if (refuse) return new Response('Request Rate Threshold Exceeded', { status: 429 });
+      }
+      return base(input, init);
+    });
+    const t0 = Date.parse('2026-12-01T14:20:00Z');
+    const at = async (m: number, refused = false) => {
+      refuse = refused;
+      reads = [];
+      const out = await runScheduled(env, t0 + m * 60_000);
+      const r = { backoff: out.sec_backoff ?? null, company: reads.filter((a) => a === 'getcompany').length, feed: reads.filter((a) => a === 'getcurrent').length };
+      expect(out.sec_reads).toMatchObject({ feed: r.feed, company: r.company });
+      if (refused) [refusedCompany, refusedFeed] = [refusedCompany + r.company, refusedFeed + r.feed];
+      return r;
+    };
+    let [refusedCompany, refusedFeed] = [0, 0];
+    // A 429 starts it; the next minute reads the latest-filings feed but no company feed, and the minute after resumes.
+    expect(await at(0, true)).toMatchObject({ backoff: 'started: SEC 429, company reads paused 2 min' });
+    const paused = await at(1);
+    expect([paused.backoff, paused.company, paused.feed > 0]).toEqual([null, 0, true]);
+    // A member request served by the same isolate after the run, or during a paused run, isn't paused.
+    const edgar = await import('../src/edgar');
+    expect(edgar.secBackoff.skipCompany).toBe(false);
+    edgar.secBackoff.skipCompany = true;
+    await expect(edgar.companyFilings('0001067983', '4')).resolves.toBeInstanceOf(Array);
+    edgar.secBackoff.skipCompany = false;
+    expect((await at(2)).company).toBeGreaterThan(0);
+    // Another 429 before 10 clean minutes doubles the pause: 4 minutes (to 14:27).
+    expect((await at(3, true)).backoff).toBe('extended: SEC 429, company reads paused 4 min');
+    // Paused jobs that read company feeds stay queued, untried (no retry spent), while other jobs run past them.
+    const jobs = async () => Object.fromEntries((JSON.parse((await env.DB.get('jobs:due')) ?? '[]') as { name: string; tries?: number }[]).map((j) => [j.name, j.tries ?? 0]));
+    await env.DB.put('jobs:due', JSON.stringify([{ name: 'issuers', at: t0, tries: 2 }, { name: 'winter', at: t0, tries: 5 }, { name: 'quota', at: t0, tries: 0 }]));
+    for (const m of [4, 5, 6]) expect((await at(m)).company).toBe(0);
+    expect(await jobs()).toMatchObject({ issuers: 2, winter: 5 });
+    expect((await jobs()).quota ?? 'done').not.toBe(0);
+    expect((await at(7)).company).toBeGreaterThan(0);
+    // ...and when the pause ends the first of them is tried again: not dropped.
+    expect((await jobs()).issuers ?? 'ran').not.toBe(2);
+    // 10 minutes after the last 429 it ends, and the next 429 starts again at 2 minutes.
+    expect((await at(12)).backoff).toBe(null);
+    expect((await at(13)).backoff).toBe('ended: 10 minutes without a 429');
+    expect((await at(14, true)).backoff).toBe('started: SEC 429, company reads paused 2 min');
+    // The day's tally: paused 2 + 4 + 2 minutes, 3 minutes with a 429, and every read those minutes refused.
+    expect(JSON.parse((await env.DB.get('sec:backoff'))!).days).toEqual({
+      '2026-12-01': { starts: 2, ends: 1, paused_min: 8, minutes_429: 3, refused_company: refusedCompany, refused_feed: refusedFeed, refused_other: 0 },
+    });
+    expect([refusedCompany > 0, refusedFeed > 0]).toEqual([true, true]);
+  });
+
   it("email budget: Mailgun takes over past Resend's cap; a member's later alerts within 2 minutes (20 when email is short) go as one email; test members get 5 a day and no 13G email", async () => {
     const today = new Date().toISOString().slice(0, 10);
     const T = Date.parse(`${today}T15:00:00Z`);

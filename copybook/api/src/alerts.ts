@@ -3,7 +3,7 @@ import { refreshBooks } from './book';
 import { countAlerts, logSent, pausedFilingMail, resumeUrl, runRevenue, yearlyPeakLine } from './revenue';
 import { DEADLINES, deadlineMs, inFilingWeek } from './seasons';
 import { alertMail, digestMail, FOOTER, type FeedItem, feedItems, holdtermAlertMail, type Mail, resetEt, sendMail, SINK_UNTIL, undeliverable, weeklyNamesMail } from './email';
-import { guardShares, markUnreliable, unreliableSide, offFilers, reissuedTicker, isReissued, reissueRatio, loadReissues, bookSuspect, companyFilings, computeMoves, tagClasses, filingId, posKey, gateMoves, gateRow, movesOf, netRenamed, type Consensus, type HeldRow, perShareSuspects, type PerShare, displayCase, guardRows, fetch13F, fetchFilingMeta, fetchForm4, prevQuarterEnd, prior13F, fetchSchedule13, latestFilings, previousSchedule13, quarterOf, secBudget, SEC_UA, type FeedEntry, type FilingMeta, type Form4Class, type MoveRow, type Moves, type Position } from './edgar';
+import { guardShares, markUnreliable, unreliableSide, offFilers, reissuedTicker, isReissued, reissueRatio, loadReissues, bookSuspect, companyFilings, computeMoves, tagClasses, filingId, posKey, gateMoves, gateRow, movesOf, netRenamed, type Consensus, type HeldRow, perShareSuspects, type PerShare, displayCase, guardRows, fetch13F, fetchFilingMeta, fetchForm4, prevQuarterEnd, prior13F, fetchSchedule13, latestFilings, previousSchedule13, quarterOf, secBackoff, secBudget, SEC_UA, type FeedEntry, type FilingMeta, type Form4Class, type MoveRow, type Moves, type Position } from './edgar';
 import { isActive, isPaused, isPro, testAddress, type Env, type Member } from './env';
 import { getFollows, getMember, listMembers, putMember, type Follows } from './members';
 import { unsubscribeUrl } from './free';
@@ -1352,6 +1352,60 @@ const LOOKBACK_MS = 10 * 60_000;
 /** 500 entries: on the Nov 14, 2025 deadline EDGAR took 1,731 13F-HRs in a day. */
 const MAX_PAGES = 5;
 /** SEC requests one 13F needs: filing index, cover page, information table. */
+const SEC_BACKOFF = 'sec:backoff';
+const BACKOFF_FIRST_MS = 2 * 60_000;
+const BACKOFF_MAX_MS = 10 * 60_000;
+const BACKOFF_CLEAN_MS = 10 * 60_000;
+/** Per UTC day: backoff starts and ends, minutes paused (added by each start or doubling), minutes with a 429, and the
+ * company-feed, latest-filings-feed and other SEC reads refused with 429. */
+type SecBackoffDay = { starts: number; ends: number; paused_min?: number; minutes_429?: number; refused_company?: number; refused_feed?: number; refused_other?: number };
+type SecBackoffState = { until: number; skip_ms: number; last_429: number; days: Record<string, SecBackoffDay> };
+
+/**
+ * SEC 429 backoff (the lead, Dec 10). A run that got a 429 on any SEC read pauses company-feed reads for 2 minutes; the 3
+ * latest-filings feeds are still read every minute, so new filings are seen. Another 429 before the backoff ends doubles
+ * the pause, up to 10 minutes; 10 minutes without a 429 end it. KV sec:backoff is written only when it starts, doubles or
+ * ends, and counts starts and ends per UTC day (14 days). Runs before the SEC reads (load) and after them (record).
+ */
+export async function secBackoffStep(env: Env, now: number, phase: 'load' | 'record'): Promise<string | null> {
+  // The flag lives in the isolate: clear it before anything can fail, so member requests served later by this isolate
+  // (stock events, /v1) never inherit a cron run's pause.
+  if (phase === 'record') secBackoff.skipCompany = false;
+  const s = JSON.parse((await env.DB.get(SEC_BACKOFF)) ?? 'null') as SecBackoffState | null;
+  if (phase === 'load') {
+    secBackoff.saw429 = false;
+    secBackoff.refused = { feed: 0, company: 0, other: 0 };
+    secBackoff.reads = { feed: 0, company: 0, other: 0 };
+    secBackoff.skipCompany = !!s && now < s.until;
+    return null;
+  }
+  const on = !!s && s.skip_ms > 0;
+  const days = { ...(s?.days ?? {}) };
+  const day = (days[new Date(now).toISOString().slice(0, 10)] ??= { starts: 0, ends: 0 });
+  let next: SecBackoffState | null = null;
+  let event: string | null = null;
+  if (secBackoff.saw429) {
+    const skip = on ? Math.min(s!.skip_ms * 2, BACKOFF_MAX_MS) : BACKOFF_FIRST_MS;
+    if (!on) day.starts++;
+    const r = secBackoff.refused;
+    day.paused_min = (day.paused_min ?? 0) + (now + skip - Math.max(s?.until ?? 0, now)) / 60_000;
+    day.minutes_429 = (day.minutes_429 ?? 0) + 1;
+    day.refused_company = (day.refused_company ?? 0) + r.company;
+    day.refused_feed = (day.refused_feed ?? 0) + r.feed;
+    day.refused_other = (day.refused_other ?? 0) + r.other;
+    next = { until: now + skip, skip_ms: skip, last_429: now, days };
+    event = `${on ? 'extended' : 'started'}: SEC 429, company reads paused ${skip / 60_000} min`;
+  } else if (on && now - s!.last_429 >= BACKOFF_CLEAN_MS) {
+    day.ends++;
+    next = { until: 0, skip_ms: 0, last_429: s!.last_429, days };
+    event = 'ended: 10 minutes without a 429';
+  }
+  if (!next) return null;
+  next.days = Object.fromEntries(Object.entries(next.days).sort().slice(-14));
+  await env.DB.put(SEC_BACKOFF, JSON.stringify(next));
+  return event;
+}
+
 const SEC_PER_FILING = 3;
 /** SEC requests the 13F poll leaves for the Form 4 and 13D/G poll in the same minute. */
 const EVENT_POLL_RESERVE = 10;
@@ -1489,7 +1543,8 @@ export async function runPoll(env: Env, now: number): Promise<Record<string, unk
   // curated filers' own feeds each minute, in rotation, featured managers more often, and the
   // followed non-curated filers too.
   const minute = Math.floor(now / 60_000);
-  for (const cik of [...new Set([...rotation(curated, minute), ...rotation(extra, minute, 2)])]) {
+  // Not while the 429 backoff is on: the feed above still runs every minute, so only this backstop waits.
+  for (const cik of secBackoff.skipCompany ? [] : [...new Set([...rotation(curated, minute), ...rotation(extra, minute, 2)])]) {
     try {
       entries.push(...(await companyFilings(cik, '13F-HR')));
     } catch (err) {
@@ -3213,6 +3268,7 @@ async function runMinute(env: Env, scheduledTime: number, mode: Mode, checkpoint
   const fo = await import('./failover');
   const cf = fo.isCloudflare(env);
   let busy = false;
+  await secBackoffStep(env, scheduledTime, 'load').catch(() => null);
   if (minute) {
     // /status/'s 1-minute probe of the members' API: Cloudflare's cron only, started now so it never delays the polls.
     const st = cf ? await import('./status') : null;
@@ -3243,14 +3299,16 @@ async function runMinute(env: Env, scheduledTime: number, mode: Mode, checkpoint
     const due = minutes.flatMap((x) => jobsDueAt(cf, x));
     if (!busy && (await indexChanged(env, scheduledTime).catch(() => false))) due.push({ name: 'backstop', at: scheduledTime });
     const quiet = !DEADLINES.some((d) => scheduledTime >= deadlineMs(d.date) - 3 * 86_400_000 && scheduledTime <= deadlineMs(d.date) + 86_400_000);
-    if (!cf && quiet && secBudget.left > 8) await step('winter_follow', () => import('./stockevents').then((x) => x.fillWinterFollowed(env)));
+    if (!cf && quiet && !secBackoff.skipCompany && secBudget.left > 8) await step('winter_follow', () => import('./stockevents').then((x) => x.fillWinterFollowed(env)));
     let stored = (await env.DB.get('jobs:due')) ?? '[]';
     let queue = [...(JSON.parse(stored) as Job[]), ...due].filter((j, i, all) => all.findIndex((x) => x.name === j.name) === i);
     // One job a quiet minute (gene), two a 5-minute run. A job starts at the back of the saved queue with its try
     // counted and leaves it only when it ends: a run killed mid-job leaves it to the next run, behind the others.
     for (let n = 0; !busy && queue.length && n < (mode === 'slow' ? 2 : 1); n++) {
-      const job = queue[0];
-      queue = [...queue.slice(1), { ...job, tries: (job.tries ?? 0) + 1 }];
+      // During an SEC 429 backoff the jobs that read company feeds wait in the queue, untried.
+      const job = queue.find((j) => !(secBackoff.skipCompany && (j.name === 'issuers' || j.name === 'winter')));
+      if (!job) break;
+      queue = [...queue.filter((j) => j !== job), { ...job, tries: (job.tries ?? 0) + 1 }];
       stored = JSON.stringify(queue);
       await env.DB.put('jobs:due', stored);
     const run: Record<Job['name'], () => Promise<unknown>> = {
@@ -3286,6 +3344,11 @@ async function runMinute(env: Env, scheduledTime: number, mode: Mode, checkpoint
     // The public latency.json: every 5 minutes on Cloudflare, every quiet minute on gene.
     if (!busy) await step('latency_json', () => import('./index').then((x) => x.publishLatency(env, scheduledTime, mode === 'slow' ? 300 : 60)));
   }
+  // The 429 backoff's start, extension or end rides in the cron output (and so in the tail and Cloudflare's logs).
+  const backoff = await secBackoffStep(env, scheduledTime, 'record').catch((err) => `error: ${err}`);
+  if (backoff) out.sec_backoff = backoff;
+  // SEC reads this run made, by kind: proof the feed is read every minute and the company rotation runs or pauses.
+  out.sec_reads = { ...secBackoff.reads };
   if (minute) {
     // What the alert steps wrote is saved for the sync before anything else can be killed.
     await checkpoint?.();

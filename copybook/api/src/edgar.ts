@@ -10,11 +10,26 @@ export const SEC_UA = 'Factor Dynamics Copybook copybook@factordynamics.com';
  * a budget below that (leaving room for the mailer and GitHub), and optional work stops when it's spent.
  */
 export const secBudget = { left: Infinity };
+/**
+ * The 429 backoff (alerts.ts secBackoffStep): while skipCompany is on, the cron skips its company-feed reads (the rotation,
+ * winter fills, issuer precompute) and still reads the latest-filings feed every minute; saw429 records that any SEC read in
+ * this run was refused with 429. companyFilings itself never checks it: a member request served by the same isolate during
+ * a paused run reads as usual.
+ */
+export const secBackoff = { skipCompany: false, saw429: false, refused: { feed: 0, company: 0, other: 0 }, reads: { feed: 0, company: 0, other: 0 } };
 const sec = (url: string) => {
   if (secBudget.left <= 0) return Promise.reject(new Error('subrequest budget spent'));
   secBudget.left--;
   // A hung EDGAR connection never holds a request or the minute cron: 15 s, then it counts as a failed read.
-  return fetch(url, { headers: { 'user-agent': SEC_UA, accept: '*/*' }, signal: AbortSignal.timeout(15_000) });
+  const kind = url.includes('action=getcompany') ? 'company' : url.includes('action=getcurrent') ? 'feed' : 'other';
+  secBackoff.reads[kind]++;
+  return fetch(url, { headers: { 'user-agent': SEC_UA, accept: '*/*' }, signal: AbortSignal.timeout(15_000) }).then((res) => {
+    if (res.status === 429) {
+      secBackoff.saw429 = true;
+      secBackoff.refused[kind]++;
+    }
+    return res;
+  });
 };
 
 /** Biggest infotable we parse in the Worker; bigger books wait for the data run's moves. */
