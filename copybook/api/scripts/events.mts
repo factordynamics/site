@@ -17,7 +17,7 @@ const API = (process.env.COPYBOOK_API ?? 'https://gene.tail70ba3.ts.net/copybook
 const CACHE = process.env.COPYBOOK_EVENTS_CACHE ?? '.cache/events-detail.json';
 /** SEC asks for at most 10 requests a second; each filing takes 2 or 3. */
 const MAX_FILINGS = Number(process.env.COPYBOOK_EVENTS_MAX ?? 900);
-const UA = 'Copybook copybook@factordynamics.com';
+const UA = 'Factor Dynamics Copybook copybook@factordynamics.com';
 
 type Ev = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Detail = { v?: number; event_date?: string | null; last_transaction_date?: string | null; accepted_at: string | null; amendment_no?: number | null; item4?: string | null; percent_of_class?: number | null; shares_after?: number | null; classes?: unknown; ten_percent_owner?: boolean | null };

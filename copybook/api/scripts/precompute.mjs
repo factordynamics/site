@@ -13,7 +13,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 
 const DATA = process.env.COPYBOOK_DATA_URL ?? 'https://pub-c691ec38c5cd4db6acb8e6bfef337500.r2.dev/data/';
 const API = (process.env.COPYBOOK_API ?? 'https://gene.tail70ba3.ts.net/copybook').replace(/\/+$/, '');
-const UA = 'Copybook copybook@factordynamics.com';
+const UA = 'Factor Dynamics Copybook copybook@factordynamics.com';
 
 async function get(url) {
   const res = await fetch(url, { headers: { 'user-agent': UA } });

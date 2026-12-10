@@ -3,7 +3,8 @@
  * minutes instead of waiting for the next data run. Everything here comes from SEC filings.
  */
 
-export const SEC_UA = 'Copybook copybook@factordynamics.com';
+/** SEC's fair-access policy asks for the company and a contact address: Factor Dynamics, the project's own inbox. */
+export const SEC_UA = 'Factor Dynamics Copybook copybook@factordynamics.com';
 /**
  * SEC requests left in this invocation. The free plan allows 50 subrequests per run; the cron sets
  * a budget below that (leaving room for the mailer and GitHub), and optional work stops when it's spent.
