@@ -549,6 +549,27 @@ class MoveMathTest(unittest.TestCase):
             self.assertEqual(sorted(lost), ["h_index .history[].top_holdings[].change 100% -> 0%", "page .long_value 100% -> 0%"])
             self.assertEqual(gate.lost_keys(gate.key_shares(new), gate.key_shares(live)), [])  # a field added is no loss
 
+    def test_gate_does_not_judge_backfill_checked(self):
+        """N1 (Dec 11): f/ backfill_checked fell from 98% to 75% (bulk refetched 2,575 shards; the backfill budget
+        rechecked 1,178), a derived marker the lead ruled out of field_presence. A display_name drop still blocks."""
+        import tempfile
+        from pathlib import Path
+        from ingest import gate
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = Path(tmp) / "live", Path(tmp) / "new"
+            for d, checked, named in ((live, 12, True), (new, 3, False)):
+                (d / "f").mkdir(parents=True)
+                for i in range(12):
+                    (d / "f" / f"{i:010d}.json").write_text(json.dumps(
+                        {"ok": True, "cik": f"{i:010d}"} | ({"backfill_checked": "2026Q3"} if i < checked else {})))
+                (d / "stock_holders.json").write_text(json.dumps({"stocks": [
+                    {"issuer": f"{i:06d}", "classes": [{"cusip": f"{i:06d}101", "ticker": "X"}
+                                                      | ({"display_name": "X", "sector": "Energy"} if named else {})]}
+                    for i in range(12)]}))
+            lost = gate.lost_keys(gate.key_shares(live), gate.key_shares(new))
+        self.assertEqual(sorted(lost), ["stock_holders.json .stocks[].classes[].display_name 100% -> 0%",
+                                        "stock_holders.json .stocks[].classes[].sector 100% -> 0%"])
+
     def test_gate_refuses_a_history_row_that_lost_a_field(self):
         import tempfile
         from pathlib import Path

@@ -96,15 +96,24 @@ def key_shares(data: Path) -> dict:
     return out
 
 
+# Derived markers whose presence says nothing about the data (lead, Dec 11). f/ backfill_checked is the fb/ quarter set
+# bulk.backfill_late last checked a shard against: a refetched shard starts without it, a new stored quarter makes every
+# value stale, and the check runs under a time budget. N1 (Dec 11) had it on 75% of shards against 98% live, yet only
+# 14% matched the current set. bulk.py logs that share instead (reported, not gated).
+NOT_JUDGED = {("f", ".backfill_checked")}
+
+
 def lost_keys(ref: dict, new: dict) -> list[str]:
     """Keys the reference carries on at least KEYS_MIN_SHARE of their objects whose share in the new data dropped by
-    more than KEYS_DROP (paths with fewer than 10 objects in the new data are not judged)."""
+    more than KEYS_DROP (paths with fewer than 10 objects in the new data are not judged, nor NOT_JUDGED)."""
     lost = []
     for t, r in ref.items():
         n = new.get(t)
         if not n:
             continue
         for kp, c in r["keys"].items():
+            if (t, kp) in NOT_JUDGED:
+                continue
             parent = kp.rsplit(".", 1)[0]
             share = c / r["objects"][parent]
             if share < KEYS_MIN_SHARE or n["objects"].get(parent, 0) < 10:
