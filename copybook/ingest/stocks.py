@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ingest.datasets import prev_quarter, stock_period
+from ingest.enrich import enrich_doc
 from ingest.parse import not_common
 from ingest.splits import load as split_table_doc, ratio_between, table as split_table
 
@@ -247,7 +248,7 @@ def main() -> int:
          if i["ticker"] or sum(i[k]["holders"] + i[k]["prev_holders"] for k in KINDS) >= 2),
         key=lambda i: i["equity"]["value"], reverse=True,
     )
-    (DATA / "stock_holders.json").write_text(json.dumps({
+    doc = {
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "source": source,
         "period": period,
@@ -265,7 +266,9 @@ def main() -> int:
                  "(see splits.json)."),
         "splits": [s for s in (split_table_doc().get("splits") or []) if s.get("to_quarter") == period],
         "stocks": rows,
-    }, separators=(",", ":")) + "\n")
+    }
+    enrich_doc(doc, DATA)  # stocks.py runs after enrich.py in a full run: label its rows as enrich.py would
+    (DATA / "stock_holders.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
     out = DATA / "s"
     if period:
         out.mkdir(exist_ok=True)

@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 from ingest import build
 from ingest import splits as sp
 from ingest.datasets import prev_quarter
+from ingest.enrich import enrich_doc
 from ingest.filer_types import signature
 from ingest.bulk import FB_COLUMNS
 from ingest.parse import ABOVE_20K, consensus_prices, cusip_check_ok, debt_cusip, not_common, unit_verdict
@@ -1034,11 +1035,13 @@ def write_hedge_flow(shards: list[dict], types: dict, curated: dict) -> tuple[in
                        "prev_pct_of_book": round((r.get("prev_value") or 0) / eq, 6) if eq else None}
                       for r in rows[:RECENT_MOVES]]})
     recent.sort(key=lambda x: x["accepted_at"], reverse=True)
-    write(DATA / "recent_filings.json", {
+    body = {
         "generated_at": (read(DATA / "index.json") or {}).get("generated_at"), "since": since, "hours": RECENT_HOURS,
         "note": "Hedge-fund 13F-HR filings accepted since `since` (EDGAR acceptance, UTC), newest first, each with its "
                 "largest moves against its prior quarter (split-adjusted; pct_of_book over the filer's share book).",
-        "filings": recent})
+        "filings": recent}
+    enrich_doc(body, DATA)  # moves.py runs after enrich.py in a full run: label its rows as enrich.py would
+    write(DATA / "recent_filings.json", body)
     return len(periods), len(recent)
 
 
@@ -1790,6 +1793,7 @@ def write_quality(shards: list[dict], curated: dict, filers: dict) -> dict:
         "options": options_quality(),
         "suspect_unclassified": dict(sorted(UNCLASSED.items())),  # held as "both" in write_full; 0 expected
     }
+    enrich_doc(body, DATA)  # as recent_filings.json
     write(DATA / "quality.json", body)
     return body
 

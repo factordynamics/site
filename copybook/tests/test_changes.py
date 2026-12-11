@@ -2001,3 +2001,41 @@ class StableStampsTest(unittest.TestCase):
             ("2026-12-05T07:00:00Z", "2026-12-05T07:00:00Z"),
             ("2026-12-05T09:00:00Z", "2026-12-05T07:00:00Z"),
             ("2026-12-05T11:00:00Z", "2026-12-05T11:00:00Z")])
+
+
+class LateWritersEnrichedTest(unittest.TestCase):
+    def test_stock_holders_and_quality_rows_carry_labels(self):
+        """Dec 11 N1: a full run runs enrich.py before stocks.py and moves.py, so stock_holders.json's classes[] and
+        quality.json's largest[] went out with no display_name or sector, and gate.py held the run. Both writers now
+        label their rows as enrich.py would, so enrich.py run after them has nothing left to change."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import enrich, filer_types, moves, splits, stocks
+        cols = ["cusip", "ticker", "issuer", "title", "put_call", "shares", "value", "shares_type"]
+        book = lambda cik: {"ok": True, "cik": cik, "quarter": "2026Q3", "columns": cols,
+                            "rows": [["67066G104", "NVDA", "NVIDIA CORP", "COM", None, 100, 1000, "SH"]]}
+        held = {"cusip": "67066G104", "ticker": "NVDA", "put_call": None, "unreliable": "value", "shares": 100,
+                "prev_shares": 50, "value": 1_000_000_000, "prev_value": 500, "change": "added"}
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "f").mkdir()
+            (data / "securities.json").write_text(json.dumps(
+                {"67066G104": {"ticker": "NVDA", "name": "NVIDIA", "sector": "Information Technology"}}))
+            for cik in ("0000000001", "0000000002"):
+                (data / "f" / f"{cik}.json").write_text(json.dumps(book(cik)))
+            with mock.patch.object(stocks, "DATA", data), mock.patch.object(filer_types, "DATA", data), \
+                    mock.patch.multiple(splits, PATH=data / "splits.json", DATA=data), \
+                    mock.patch.multiple(enrich, DATA=data, load_cache=lambda: {}), \
+                    mock.patch.multiple(moves, DATA=data, LATEST={"0000000001": [held]}, PERIOD={}, FILING={},
+                                        PARITY={}, UNCLASSED={}):
+                stocks.main()
+                moves.write_quality([{"cik": "0000000001", "quarter": "2026Q3"}], {}, {})
+                written = {n: (data / n).read_text() for n in ("stock_holders.json", "quality.json")}
+                enrich.main()
+                rerun = {n: (data / n).read_text() for n in written}
+        cls = json.loads(written["stock_holders.json"])["stocks"][0]["classes"][0]
+        largest = json.loads(written["quality.json"])["largest"][0]
+        for row in (cls, largest):
+            self.assertEqual((row.get("display_name"), row.get("sector")), ("NVIDIA", "Information Technology"))
+        self.assertEqual(rerun, written)  # enrich.py after them leaves both files as written
