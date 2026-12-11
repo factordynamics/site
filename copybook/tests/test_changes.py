@@ -2060,3 +2060,23 @@ class LateWritersEnrichedTest(unittest.TestCase):
         for row in (cls, largest):
             self.assertEqual((row.get("display_name"), row.get("sector")), ("NVIDIA", "Information Technology"))
         self.assertEqual(rerun, written)  # enrich.py after them leaves both files as written
+
+
+class BackfillCheckedShareTest(unittest.TestCase):
+    def test_share_counts_only_shards_checked_against_the_current_set(self):
+        """Lead, Dec 11: the run reports how many ok shards carry the current fb/ quarter set, not mere presence (N1:
+        75% had a key, 14% the current one)."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ingest import bulk
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name, rec in {"a": {"ok": True, "backfill_checked": "2026Q2,2026Q3"},
+                              "b": {"ok": True, "backfill_checked": "2026Q3"},  # an older set: present, not checked
+                              "c": {"ok": True},
+                              "d": {"ok": False, "backfill_checked": "2026Q2,2026Q3"}}.items():  # not ok: not counted
+                (out / f"{name}.json").write_text(json.dumps(rec))
+            with mock.patch.object(bulk, "OUT", out):
+                self.assertEqual(bulk.checked_share("2026Q2,2026Q3"),
+                                 "1/3 ok shards (33%) checked against the current fb/ set 2026Q2,2026Q3")

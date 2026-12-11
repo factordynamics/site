@@ -357,8 +357,10 @@ def backfill_late(order: list[dict], start: float) -> str:
     stored = sorted(p.name for p in FB.glob("*Q?") if p.is_dir())
     key = ",".join(stored)
     looked = added = 0
+    budget_hit = False
     for f in order:
         if time.monotonic() - start > BACKFILL_BUDGET_S:
+            budget_hit = True
             break
         dest = OUT / f"{f['cik']}.json"
         try:
@@ -385,7 +387,23 @@ def backfill_late(order: list[dict], start: float) -> str:
                 print(f"bulk: backfill {f['cik']}: {exc}", flush=True)
                 continue
         write_json(dest, rec | {"backfill_checked": key})
-    return f"{added} books for {looked} filers looked up"
+    return (f"{added} books for {looked} filers looked up in {time.monotonic() - start:.0f} s"
+            f"{' (budget reached)' if budget_hit else ''}; {checked_share(key)}")
+
+
+def checked_share(key: str) -> str:
+    """How many ok shards backfill_late has checked against the current fb/ quarter set (lead, Dec 11: reported, not
+    gated; presence alone counts shards checked against an older set)."""
+    ok = current = 0
+    for p in OUT.glob("*.json"):
+        try:
+            rec = json.loads(p.read_text())
+        except ValueError:
+            continue
+        if rec.get("ok"):
+            ok += 1
+            current += rec.get("backfill_checked") == key
+    return f"{current}/{ok} ok shards ({current / ok if ok else 0:.0%}) checked against the current fb/ set {key}"
 
 
 LATE_AMEND = FB / ".late_amendments.json"  # accession -> cover of each 13F-HR/A filed after SEC's last data set
