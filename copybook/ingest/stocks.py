@@ -228,6 +228,11 @@ def main() -> int:
         now = {p.stem: b for p in sorted((DATA / "f").glob("*.json")) if (b := json.loads(p.read_text())).get("ok")}
         prev, period, prior = {}, None, None
         source = "Each filer's latest 13F-HR on SEC EDGAR (top 500 positions per filer)"
+    if period:  # a curated page showing another manager's book (Pershing Square Inc. on bill-ackman): once, as curated
+        from ingest.build import reported_pages  # noqa: E402
+        for r, c in reported_pages().items():
+            if c["quarter"] == period and r in now and c["cik"] not in now:
+                now[c["cik"]] = now.pop(r)
     names = filer_names()
     splits = split_table()
     ratio = (lambda c, pc: ratio_between(splits, c, prior, period, pc)) if period else None

@@ -2095,6 +2095,24 @@ def page_holds() -> dict:
         return {}
 
 
+def reported_pages() -> dict[str, dict]:
+    """{reporting cik: {cik, quarter}}: curated pages that show another manager's book (status reported_by_other,
+    bill-ackman: Pershing Square Inc.'s 2026Q3). Aggregates count that book once, under the curated cik (lead, Dec 11);
+    the reporting cik's own copy of the same quarter is skipped there. Its own filer views and the page are unchanged."""
+    def read(path: Path) -> dict:
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+    out = {}
+    for m in read(DATA / "index.json").get("managers") or []:
+        b = read(DATA / f"{m['slug']}.json")
+        r = (b.get("reported_by") or {}).get("cik")
+        if b.get("status") == "reported_by_other" and r and r != m["cik"] and b.get("quarter"):
+            out[r] = {"cik": m["cik"], "quarter": b["quarter"]}
+    return out
+
+
 HELD_FIELDS = ("unreliable", "change", "share_change", "value_delta", "delta_pct_of_book", "value_delta_basis",
                "value_change")
 

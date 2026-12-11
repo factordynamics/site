@@ -1999,6 +1999,16 @@ def main() -> int:
             FILING[cik] = filing(b)
             if b.get("equity_value"):
                 EQUITY[cik] = round(b["equity_value"])
+    # A curated page that shows another manager's book (bill-ackman: Pershing Square Inc.'s 2026Q3) counts it once, under
+    # the curated cik: the reporting cik's copy of that quarter leaves hl/, hlc/, changes/ and Flow (its filer views stay).
+    quarter_of = {s["cik"]: s.get("quarter") for s in shards}
+    for r, c in build.reported_pages().items():
+        if r in LATEST and PERIOD.get(c["cik"]) == c["quarter"] == (PERIOD.get(r) or quarter_of.get(r)):
+            for d in (LATEST, PERIOD, FILING, EQUITY, NO_PRIOR):
+                d.pop(r, None)
+            if c["quarter"] in per_quarter:
+                keep_rows(per_quarter, c["quarter"], lambda row, r=r: row[0] != r)
+            print(f"moves: {r} {c['quarter']} counted once, under curated {c['cik']}", flush=True)
     added = write_links(max((s.get("quarter") or "" for s in shards), default=None))
     print(f"moves: CUSIP reissues: {len(build.cusip_links())} linked ({', '.join(added) or 'none'} new this run): "
           + "; ".join(f"{o}->{v['new']} {v.get('ticker')} {v.get('filers')} filers" for o, v in build.cusip_links().items()),

@@ -29,6 +29,9 @@ moves.sec_mf_tickers = lambda: set()
 moves.sec_13f_lists = lambda quarters: {}
 moves.SECS.update({"037833100": {"ticker": "AAPL"}, "594918104": {"ticker": "MSFT"}})
 moves.main()
+from ingest import stocks
+stocks.MIN_FILERS, stocks.stock_period = 1, lambda today: "2026Q3"
+stocks.main()
 print("STALE " + json.dumps(moves.stale_periods({}) if hasattr(moves, "stale_periods") else {}))
 """
 
@@ -177,6 +180,46 @@ class NoticeFilers(unittest.TestCase):
         self.assertEqual((stale["season"], stale["filers"]), ("2026Q3", 1))
         self.assertEqual([(x["cik"], x["period"]) for x in stale["top"]], [(OLD, "2026Q1")])
         self.assertIn("moves: stale periods (report only): 1 filers", self.log)
+
+    def test_a_curated_page_showing_another_managers_book_counts_it_once(self):
+        # bill-ackman (Pershing Square Capital Management) is reported_by_other for 2026Q3: its page shows Pershing
+        # Square Inc.'s book. hl/ counted that book under both CIKs (17 issuers, the MSFT trim twice in Flow). Once now,
+        # under the curated CIK, with its label; the page itself is untouched.
+        C, R, R2, X = "0001336528", "0002026053", "0000000005", "0000000006"
+        q2, q3 = (MSFT, "MSFT", 6206730, 2315234425), (MSFT, "MSFT", 4064779, 2084825149)
+        self.put(book("2026Q2", C, q2), shard=False)
+        self.put(book("2026Q2", R, q2), shard=False)
+        self.put(book("2026Q3", R, q3))
+        line = {"ticker": "MSFT", "issuer": "MICROSOFT CORP", "title": "COM", "cusip": MSFT, "put_call": None,
+                "shares_type": "SH", "shares": 4064779, "value": 2084825149, "prev_shares": 6206730,
+                "prev_value": 2315234425, "change": "trimmed", "share_change": -2141951, "value_delta": -1098606668,
+                "value_delta_basis": "trade", "weight": 1.0}
+        page = {"cik": C, "slug": "bill-ackman", "name": "Pershing Square Capital Management", "quarter": "2026Q3",
+                "status": "reported_by_other", "reported_by": {"cik": R, "name": "PERSHING SQUARE INC."},
+                "accession": f"{R}-2026Q3", "filing_date": "2026-11-16", "holdings": [line], "exited": []}
+        (self.data / "bill-ackman.json").write_text(json.dumps(page))
+        (self.data / "index.json").write_text(json.dumps({"managers": [
+            {"cik": C, "slug": "bill-ackman", "name": page["name"], "manager": "Bill Ackman"}]}))
+        # A non-curated filer reported by another manager changes nothing for that manager.
+        self.put(book("2026Q2", R2, (AAPL, "AAPL", 10, 100)), shard=False)
+        self.put(book("2026Q3", R2, (AAPL, "AAPL", 20, 260)))
+        self.put(notice("2026Q3", X, R2))
+        (self.data / "filer_types.json").write_text(json.dumps({"filers": {
+            c: {"type": "hedge_fund"} for c in (C, R, R2, X)}}))
+        self.run_moves()
+        rows, counts = self.holders("594918")
+        self.assertEqual(sorted(rows), [C])
+        self.assertEqual((rows[C]["curated"], rows[C]["change"], counts["holders"], counts["trimmed"]),
+                         (True, "trimmed", 1, 1))
+        msft = [r for r in self.changes("2026Q3") if r["cusip"] == MSFT]
+        self.assertEqual([(r["cik"], r["change"]) for r in msft], [(C, "trimmed")])
+        flow = json.loads((self.data / "hedge_flow.json").read_text())
+        m = flow["periods"][0]["stocks"]["MSFT"]
+        self.assertEqual((m["sellers"], m["holders"], m["sold_usd"]), (1, 1, -1098606668))
+        held = json.loads((self.data / "s" / "594918.json").read_text())["holders"]
+        self.assertEqual([(h[0], h[8]) for h in held if h[4]], [(C, "trimmed")])
+        self.assertEqual(json.loads((self.data / "bill-ackman.json").read_text()), page)
+        self.assertEqual((sorted(self.holders("037833")[0]), self.holders("037833")[1]["added"]), ([R2], 1))
 
 
 if __name__ == "__main__":
