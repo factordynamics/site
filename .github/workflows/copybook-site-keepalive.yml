@@ -46,5 +46,5 @@ jobs:
           if ! [[ "$data" =~ $iso && "$live" =~ $iso ]]; then echo "::warning::unreadable $key; skip"; exit 0; fi
           if ! [[ "$data" > "$live" ]]; then echo "live site is current; skip"; exit 0; fi
           if [ "$busy" != 0 ]; then echo "a Pages run is going; skip"; exit 0; fi
-          if [[ "$last" =~ $iso ]] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 3600 ]; then echo "a Pages run started within the hour; skip"; exit 0; fi
+          if [[ "$last" =~ $iso ]] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 3300 ]; then echo "a Pages run started within the hour; skip"; exit 0; fi
           gh workflow run copybook-pages.yml --ref main
