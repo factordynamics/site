@@ -1322,6 +1322,26 @@ def write_quarters(types: dict, curated: dict, filers: dict, newest: str | None)
     return out
 
 
+STALE_BEHIND = 2  # quarters behind the newest one in hl/ (the season) that make a holder's book stale
+
+
+def stale_periods(names: dict[str, str], top: int = 10) -> dict:
+    """Report only (lead, Dec 11): hl/ holders whose book is STALE_BEHIND+ quarters behind the season, with the top
+    filers by value. A filer still counted on an old book is double counting once another manager reports its holdings
+    (Vanguard Group, Nuveen AM before 13F-NT handling)."""
+    n = lambda q: int(q[:4]) * 4 + int(q[-1])
+    season = max(HLQ.values(), default=None)
+    out = []
+    for cik, q in HLQ.items():
+        if season and n(season) - n(q) >= STALE_BEHIND:
+            rows = {code: r.get("value") or 0 for code, r in issuer_rows(LATEST.get(cik) or [])}
+            out.append({"cik": cik, "name": names.get(cik), "period": q,
+                        "rows": len(rows), "value": EQUITY.get(cik) or sum(rows.values())})
+    out.sort(key=lambda x: -x["value"])
+    return {"season": season, "filers": len(out), "rows": sum(x["rows"] for x in out),
+            "value": sum(x["value"] for x in out), "top": out[:top]}
+
+
 def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, quarter_dir: Path | None = None) -> int:
     """hl/{issuer6}.json: every 13F filer holding the stock in its latest full book (never the top-500
     public shard), with the period of that book and its change against the filer's prior quarter.
@@ -1900,7 +1920,9 @@ def main() -> int:
         for p in folder.glob("*.json"):
             if p.stem not in have:
                 b = read(p)
-                if b and b.get("ok"):
+                if b and b.get("status") == "reported_by_other":  # another manager reports it from then on: its older
+                    have.add(p.stem)  # books are no longer current (Vanguard Group 2025Q4, Nuveen AM 2024Q4), and no exits
+                elif b and b.get("ok"):
                     have.add(p.stem)
                     shards.append(b | {"cik": p.stem, "quarter": b.get("quarter") or folder.name, "_fb_only": True})
     qs = {s["quarter"] for s in shards if s.get("ok") and s.get("quarter")}
@@ -1982,6 +2004,10 @@ def main() -> int:
           + "; ".join(f"{o}->{v['new']} {v.get('ticker')} {v.get('filers')} filers" for o, v in build.cusip_links().items()),
           flush=True)
     print(f"moves: holder index for {write_holders(shards, types, curated, filers)} issuers", flush=True)
+    st = stale_periods({s["cik"]: s.get("name") for s in shards})
+    print(f"moves: stale periods (report only): {st['filers']} filers in hl/ with a book {STALE_BEHIND}+ quarters behind "
+          f"{st['season']}, {st['rows']} issuer rows, ${st['value']:,.0f}; top 10 by value: "
+          + "; ".join(f"{x['cik']} {x['name']} {x['period']} ${x['value']:,.0f}" for x in st["top"]), flush=True)
     release_holder_tables()
     # changes/ and the filer views (fq/) of each filer's latest book from the same lines and holds as hl/ (lead, Nov 11):
     # held rows listed with change "unknown" and no $, counted rows with hl/'s trade.

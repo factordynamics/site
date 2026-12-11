@@ -25,7 +25,8 @@ if str(ROOT) not in sys.path:
 
 from ingest.build import WEB, amend_type, consensus, load_period, quarter_label
 from ingest.parse import dollars_as_filed, row_overstated
-from ingest.edgar import fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, quarter_groups
+from ingest.edgar import (NOTICE_FORMS, fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, notice_reporters,
+                          quarter_groups)
 from ingest.universe import parse_index, slugify
 
 DATA = WEB / "data"
@@ -40,6 +41,7 @@ SHARD_KEYS = (
     "filing_key", "amendments", "unit_fix", "accepted_at", "empty_latest", "backfill_checked",
     "cover_total",  # tableValueTotal: enrich.py's in-dollars test (parse.unit_verdict)
     "status", "notice",  # reported_by_other and its 13F-NT (AEW 2026Q3): the public shard says why it has no book
+    "reported_by",  # the managers a 13F-NT names as reporting this filer's holdings (Vanguard Group 2026Q1 on)
 )
 # Rows are arrays in this column order to keep 9k shards small.
 # shares is SSHPRNAMT as filed: a share count, or a principal amount where shares_type is PRN.
@@ -194,9 +196,29 @@ def reported_by_other(cik: str, group: list, submissions: dict) -> dict | None:
             "error": "reported by another manager: restated to a placeholder table beside a 13F notice"}
 
 
+def notice_only(cik: str, metas: list, submissions: dict) -> dict | None:
+    """A 13F-NT for a period after the filer's newest 13F-HR: another manager reports its holdings from then on, so its
+    last book is no longer current (Vanguard Group: 13F-NT from 2026Q1, its holdings in Vanguard Capital Management's
+    and Portfolio Management's 13F-HRs; Nuveen Asset Management from 2025Q1). Not a sale: no holder, no exits."""
+    newest = max((m.report_date for m in metas), default="")
+    later = [n for n in list_notices(submissions) if n.report_date > newest]
+    if not later:
+        return None
+    n = max(later, key=lambda n: (n.report_date, n.filing_date, n.accession))
+    reporters = [r for r in notice_reporters(cik, n.accession).get("reporters") or [] if r.get("name") or r.get("cik")]
+    if not reporters:  # a notice naming no other manager: the last book stands (Oaktree 2026Q3, curated notice_pending)
+        return None
+    return {"ok": False, "cik": cik, "name": submissions.get("name") or "", "status": "reported_by_other",
+            "quarter": quarter_label(n.report_date), "accession": n.accession, "filing_date": n.filing_date,
+            "accepted_at": n.accepted_at or None, "notice": n.accession, "reported_by": reporters,
+            "error": "reported by another manager: 13F-NT after its last 13F-HR"}
+
+
 def ingest_one(cik: str) -> dict:
     submissions = fetch_submissions(cik)
     metas = list_13f(submissions)
+    if other := notice_only(cik, metas, submissions):
+        return other
     if not metas:
         return {"ok": False, "cik": cik, "error": "no 13F-HR"}
     last_error = "no usable table"
@@ -227,9 +249,10 @@ def filing_quarters(today: date) -> list[tuple[int, int]]:
     return [prev, (today.year, q)]
 
 
-def index_filings() -> dict[str, dict]:
-    """Newest 13F-HR(/A) per CIK across the previous and current filing quarters."""
+def index_filings() -> tuple[dict[str, dict], dict[str, dict]]:
+    """Newest 13F-HR(/A) and newest 13F-NT(/A) per CIK across the previous and current filing quarters."""
     merged: dict[str, dict] = {}
+    notices: dict[str, dict] = {}
     tmp = Path(os.environ.get("RUNNER_TEMP") or "/tmp")
     for year, q in filing_quarters(date.today()):
         url = f"https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{q}/form.idx"
@@ -241,14 +264,33 @@ def index_filings() -> dict[str, dict]:
         for cik, rec in parse_index(path).items():
             if cik not in merged or rec["filing_date"] >= merged[cik]["filing_date"]:
                 merged[cik] = rec
-    return merged
+        for cik, rec in parse_index(path, frozenset(NOTICE_FORMS)).items():
+            if cik not in notices or rec["filing_date"] >= notices[cik]["filing_date"]:
+                notices[cik] = rec
+    return merged, notices
+
+
+def with_notices(indexed: dict[str, dict], notices: dict[str, dict], known) -> dict[str, dict]:
+    """The 13F-HR index plus each 13F-NT newer than the filer's newest 13F-HR, for filers on file (known(cik): in the
+    catalog or with a full book): a filer whose holdings another manager now reports is fetched again (notice_only)
+    and drops out of the holder index. A 13F-NT filer with no book on file is never added."""
+    out = dict(indexed)
+    for cik, rec in notices.items():
+        if rec["filing_date"] > (indexed.get(cik) or {}).get("filing_date", "") and known(cik):
+            out[cik] = rec
+    return out
 
 
 def main() -> int:
     filers_path = DATA / "filers.json"
     catalog = json.loads(filers_path.read_text()) if filers_path.exists() else {"filers": []}
     by_cik = {f["cik"]: f for f in catalog["filers"]}
-    indexed = {} if os.environ.get("COPYBOOK_BULK_NO_INDEX") == "1" else index_filings()
+    indexed = {}
+    if os.environ.get("COPYBOOK_BULK_NO_INDEX") != "1":
+        indexed, notices = index_filings()
+        quarters = [p for p in FB.glob("*Q?") if p.is_dir()]
+        indexed = with_notices(indexed, notices,
+                               lambda cik: cik in by_cik or any((p / f"{cik}.json").exists() for p in quarters))
     for cik, rec in indexed.items():
         f = by_cik.get(cik)
         if f is None:
@@ -330,7 +372,7 @@ def main() -> int:
         write_shard(OUT / f"{cik}.json", rec)
         if rec.get("status") == "reported_by_other":  # its full book of that period goes too: no holder, no exits
             write_json(full_path(rec), {k: rec[k] for k in ("ok", "cik", "name", "status", "quarter", "accession",
-                                                            "notice") if k in rec} | {"source": "SEC EDGAR"})
+                                                            "notice", "reported_by") if k in rec} | {"source": "SEC EDGAR"})
         f["ok"] = bool(rec.get("ok"))
         f["position_count"] = rec.get("position_count")
         f["quarter"] = rec.get("quarter")

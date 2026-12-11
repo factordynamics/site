@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-13-notice-filers-reported-by-other",
+   "date": "2026-12-13",
+   "kind": "correction",
+   "title": "Vanguard Group and Nuveen Asset Management no longer counted twice as holders",
+   "body": "This corrects double counting. It is not a market move. Vanguard Group (CIK 0000102909) has filed a 13F notice (13F-NT) since 2026Q1. Its holdings are now reported by Vanguard Capital Management, Vanguard Portfolio Management and other Vanguard entities. Nuveen Asset Management (CIK 0001521019) has filed a 13F notice since 2025Q1, and Nuveen, LLC reports its holdings. Both firms' last 13F-HR books (Vanguard Group 2025Q4, Nuveen Asset Management 2024Q4) stayed in the holder index (hl/) as current holders next to the managers that now report the same holdings: 3,803 stock pages for Vanguard Group and 645 for Nuveen Asset Management. Both firms now carry status reported_by_other, with reported_by naming the managers in their notice, and leave the holder counts. Neither firm sold: no exit rows appear in changes, Flow, consensus, events or alerts, and the successors' first books show as holdings, not buys. Any filer whose newest 13F notice is for a later quarter than its newest 13F-HR, and names another manager, is handled the same way. Each full run now logs holders whose book is two or more quarters behind the newest quarter, with the ten largest."
+  },
+  {
    "id": "2026-12-12-2024q4-changes-against-2024q3",
    "date": "2026-12-12",
    "kind": "correction",
