@@ -1447,7 +1447,7 @@ describe('copybook api', () => {
     expect((await at(14, true)).backoff).toBe('started: SEC 429, company reads paused 2 min');
     // The day's tally: paused 2 + 4 + 2 minutes, 3 minutes with a 429, and every read those minutes refused.
     expect(JSON.parse((await env.DB.get('sec:backoff'))!).days).toEqual({
-      '2026-12-01': { starts: 2, ends: 1, paused_min: 8, minutes_429: 3, refused_company: refusedCompany, refused_feed: refusedFeed, refused_other: 0 },
+      '2026-12-01': { starts: 2, ends: 1, start_at: ['14:20', '14:34'], paused_min: 8, minutes_429: 3, refused_company: refusedCompany, refused_feed: refusedFeed, refused_other: 0 },
     });
     expect([refusedCompany > 0, refusedFeed > 0]).toEqual([true, true]);
   });

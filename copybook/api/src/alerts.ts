@@ -1358,7 +1358,7 @@ const BACKOFF_MAX_MS = 10 * 60_000;
 const BACKOFF_CLEAN_MS = 10 * 60_000;
 /** Per UTC day: backoff starts and ends, minutes paused (added by each start or doubling), minutes with a 429, and the
  * company-feed, latest-filings-feed and other SEC reads refused with 429. */
-type SecBackoffDay = { starts: number; ends: number; paused_min?: number; minutes_429?: number; refused_company?: number; refused_feed?: number; refused_other?: number };
+type SecBackoffDay = { starts: number; ends: number; start_at?: string[]; paused_min?: number; minutes_429?: number; refused_company?: number; refused_feed?: number; refused_other?: number };
 type SecBackoffState = { until: number; skip_ms: number; last_429: number; days: Record<string, SecBackoffDay> };
 
 /**
@@ -1386,7 +1386,7 @@ export async function secBackoffStep(env: Env, now: number, phase: 'load' | 'rec
   let event: string | null = null;
   if (secBackoff.saw429) {
     const skip = on ? Math.min(s!.skip_ms * 2, BACKOFF_MAX_MS) : BACKOFF_FIRST_MS;
-    if (!on) day.starts++;
+    if (!on) { day.starts++; (day.start_at ??= []).push(new Date(now).toISOString().slice(11, 16)); }
     const r = secBackoff.refused;
     day.paused_min = (day.paused_min ?? 0) + (now + skip - Math.max(s?.until ?? 0, now)) / 60_000;
     day.minutes_429 = (day.minutes_429 ?? 0) + 1;
