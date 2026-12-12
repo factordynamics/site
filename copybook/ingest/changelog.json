@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-12-2024q4-changes-against-2024q3",
+   "date": "2026-12-12",
+   "kind": "correction",
+   "title": "2024Q4 changes now compared against 2024Q3",
+   "body": "This is a correctness fix. Until now 2024Q4 had no prior quarter on file: the full run took a folder of 7 straggler 2024Q1 books as the oldest stored quarter, so every 2024Q4 book was shown as holdings only, with no new, added, trimmed or exited positions. 2024Q4 books are now compared with each filer's 2024Q3 book from the SEC's Form 13F data sets (7,330 books), by the same rules as every other quarter: split-adjusted prior shares, exited positions as value-0 rows, value_delta at this quarter's price. The full run of 2026-12-12 wrote 1,663,463 change rows for 2024Q4 across 6,526 filers' books, in changes/2024Q4 and the 2024Q4 filer views. Nothing in later quarters changed. Live since 2026-12-12 07:43 UTC."
+  },
+  {
    "id": "2026-11-11-held-lines-unreliable",
    "date": "2026-11-11",
    "kind": "correction",
