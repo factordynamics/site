@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 
 from ingest.build import WEB, amend_type, consensus, load_period, quarter_label
 from ingest.parse import dollars_as_filed, row_overstated
-from ingest.edgar import (NOTICE_FORMS, fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, notice_reporters,
+from ingest.edgar import (NOTICE_FORMS, REQUESTS, fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, notice_reporters,
                           quarter_groups)
 from ingest.universe import parse_index, slugify
 
@@ -281,16 +281,31 @@ def with_notices(indexed: dict[str, dict], notices: dict[str, dict], known) -> d
     return out
 
 
+NOTICE_MAX = int(os.environ.get("COPYBOOK_NOTICE_MAX_REQUESTS", "300"))  # SEC requests on the 13F-NT path per run (lead, Dec 12)
+
+
+def units_missing(q: str | None) -> tuple[int, int]:
+    """(ok fb/{q} books without unit columns, ok fb/{q} books): reported each full run until it reaches 0 (lead, Dec 12)."""
+    miss = n = 0
+    for p in (FB / q).glob("*.json") if q else ():
+        b = read_json(p) or {}
+        if b.get("ok"):
+            n += 1
+            miss += "value_as_filed" not in (b.get("columns") or [])
+    return miss, n
+
+
 def main() -> int:
     filers_path = DATA / "filers.json"
     catalog = json.loads(filers_path.read_text()) if filers_path.exists() else {"filers": []}
     by_cik = {f["cik"]: f for f in catalog["filers"]}
-    indexed = {}
+    indexed, noticed = {}, set()
     if os.environ.get("COPYBOOK_BULK_NO_INDEX") != "1":
-        indexed, notices = index_filings()
+        hr, notices = index_filings()
         quarters = [p for p in FB.glob("*Q?") if p.is_dir()]
-        indexed = with_notices(indexed, notices,
+        indexed = with_notices(hr, notices,
                                lambda cik: cik in by_cik or any((p / f"{cik}.json").exists() for p in quarters))
+        noticed = {cik for cik in indexed if indexed[cik] is not hr.get(cik)}
     for cik, rec in indexed.items():
         f = by_cik.get(cik)
         if f is None:
@@ -328,10 +343,12 @@ def main() -> int:
                 continue
         todo.append(f)
 
+    todo.sort(key=lambda f: f["cik"] not in noticed)  # 13F-NT refetches first: the time budget never cuts them off
     print(f"bulk: {len(filers)} filers, {len(todo)} to fetch", flush=True)
     start = time.monotonic()
     done = 0
     unreadable: list[str] = []
+    nt = {"spent": 0, "reported_by_other": [], "refetched": [], "skipped": []}
 
     def checkpoint() -> None:
         oks = [f for f in filers if f.get("ok")]
@@ -356,10 +373,16 @@ def main() -> int:
                     continue
             except ValueError:
                 pass
+        if cik in noticed and nt["spent"] + 6 > NOTICE_MAX:  # a filer takes about 3-6 requests  # not marked indexed: the next run tries again
+            nt["skipped"].append(cik)
+            continue
         print(f"{done + 1}/{len(todo)} {cik} {f.get('name', '')[:40]}", flush=True)
+        before = REQUESTS[0]
         try:
             rec = ingest_one(cik)
         except NewestUnreadable as exc:  # nothing written and not marked indexed: the next run tries again
+            if cik in noticed:
+                nt["spent"] += REQUESTS[0] - before
             unreadable.append(cik)
             print(f"bulk: {cik} newest quarter unreadable ({exc}); keeping its last book", flush=True)
             continue
@@ -373,6 +396,9 @@ def main() -> int:
         if rec.get("status") == "reported_by_other":  # its full book of that period goes too: no holder, no exits
             write_json(full_path(rec), {k: rec[k] for k in ("ok", "cik", "name", "status", "quarter", "accession",
                                                             "notice", "reported_by") if k in rec} | {"source": "SEC EDGAR"})
+        if cik in noticed:
+            nt["spent"] += REQUESTS[0] - before
+            nt["reported_by_other" if rec.get("status") == "reported_by_other" else "refetched"].append(cik)
         f["ok"] = bool(rec.get("ok"))
         f["position_count"] = rec.get("position_count")
         f["quarter"] = rec.get("quarter")
@@ -386,6 +412,12 @@ def main() -> int:
     print(f"bulk: late filings backfilled: {backfill_late(order, time.monotonic())}", flush=True)
     print(f"bulk: late amendments: {reread_amended(time.monotonic())}", flush=True)
     print(f"bulk: units: {fix_units_in_place()}", flush=True)
+    print(f"bulk: 13F-NT refetches: {len(noticed)} filers {sorted(noticed)}, {nt['spent']} SEC requests (cap {NOTICE_MAX}); "
+          f"reported_by_other {len(nt['reported_by_other'])}: {nt['reported_by_other']}; refetched to their own book "
+          f"{len(nt['refetched'])}: {nt['refetched']}; skipped at the cap {len(nt['skipped'])}: {nt['skipped']}", flush=True)
+    q = max((f.get("quarter") or "" for f in filers if f.get("ok")), default="") or None
+    miss, n = units_missing(q)
+    print(f"bulk: unit fields: {miss} of {n} ok fb/{q} books still without them", flush=True)
     return 0
 
 

@@ -550,11 +550,25 @@ def net_parity(per_quarter: dict[str, list[list]]) -> None:
     two can't drift unseen. Logs the gap and its largest issuers; changes/ rows carry no title, so a preferred's
     trades count there and not in hl/."""
     sums: dict[str, float] = {}
+    split: dict[str, list] = {}  # issuer6 -> [in-HLQ counted, in-HLQ held, outside HLQ, in-HLQ not_common, other]
+    titles: dict[str, dict] = {}
     for q in {nq for nq, _ in NETS.values() if nq}:
         for r in quarter_rows(per_quarter, q):
             c = linked(r[5])
             if not r[8] and len(c) >= 6 and NETS.get(c[:6], (None,))[0] == q and not debt_cusip(c):
-                sums[c[:6]] = sums.get(c[:6], 0) + (r[14] or 0)
+                v = r[14] or 0
+                sums[c[:6]] = sums.get(c[:6], 0) + v
+                s = split.setdefault(c[:6], [0, 0, 0, 0, 0])
+                got = COUNTED.get((r[0], c))
+                if HLQ.get(r[0]) != q:
+                    s[2] += v
+                elif got:
+                    s[0 if got[0] is not None else 1] += v
+                elif v:
+                    if r[0] not in titles:
+                        titles[r[0]] = {linked(x.get("cusip")): x.get("title") for x in LATEST.get(r[0]) or []}
+                    s[3 if not_common(titles[r[0]].get(c), c) else 4] += v
+    net_parity_proof(sums, split)
     off = sorted(((code, net, round(sums.get(code, 0))) for code, (nq, net) in NETS.items()
                   if abs(net - sums.get(code, 0)) > max(1e6, 0.001 * abs(net))), key=lambda x: -abs(x[1] - x[2]))
     print(f"moves: net parity: {len(NETS) - len(off)}/{len(NETS)} issuers' hl/ net equal their changes/ sum; "
@@ -567,6 +581,25 @@ def net_parity(per_quarter: dict[str, list[list]]) -> None:
         print(f"moves: net parity {c} {nq}: {len(rs)} rows where (shares - prev_shares) x value/shares != value_delta, "
               f"sum {sum(r[5] - r[4] for r in rs):+,}; " + "; ".join(
                   f"{r[0]} {r[1]} {r[3]} value_delta {r[4]:+,} row-priced {r[5]:+,} ({r[6]})" for r in rs[:12]), flush=True)
+
+
+def net_parity_proof(sums: dict[str, float], split: dict[str, list]) -> list:
+    """Report only (lead, Dec 12): every issuer net_parity shows a gap for must be explained, to the dollar, by the
+    rows hl/ never counts by rule: filers whose hl/ row is another period, held lines, and not_common lines
+    (preferreds, notes, units under the common's issuer code; the rule in write_holders). An issuer whose hl/ net
+    differs from its in-period counted rows, or with other uncounted rows, is logged as unexplained."""
+    gaps, bad = 0, []
+    for code, (nq, net) in sorted(NETS.items()):
+        if abs(net - sums.get(code, 0)) <= max(1e6, 0.001 * abs(net)):
+            continue
+        gaps += 1
+        inq, held, out, nc, other = split.get(code, [0, 0, 0, 0, 0])
+        if abs(net - inq) > 1 or abs(other) > 1:
+            bad.append((code, nq, net, round(inq), round(out), round(held), round(nc), round(other)))
+    print(f"moves: net parity proof (report only): {gaps} gap issuers; explained by outside-period, held and not_common "
+          f"rows {gaps - len(bad)}; unexplained {len(bad)} (issuer, quarter, hl net, counted, outside, held, not_common, "
+          f"other): {bad[:20]}", flush=True)
+    return bad
 
 
 def align(cik: str, rows: list[dict]) -> list[dict]:
