@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-USER_AGENT = "Copybook factordynamics.com copybook@factordynamics.com"
+USER_AGENT = "Factor Dynamics Copybook copybook@factordynamics.com"
 DATA_BASE = "https://data.sec.gov"
 ARCHIVE_BASE = "https://www.sec.gov"
 MIN_INTERVAL = float(os.environ.get("COPYBOOK_SEC_INTERVAL", "0.12"))  # stay under 10 req/s

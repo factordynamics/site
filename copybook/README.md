@@ -35,7 +35,7 @@ Env: `COPYBOOK_WEB_DIR` (public tree, data in `$COPYBOOK_WEB_DIR/data`),
 `COPYBOOK_BULK_BUDGET_S`, `COPYBOOK_BULK_REVERSE`, `COPYBOOK_FIGI_BUDGET_S`, `COPYBOOK_SEC_BUDGET_S`,
 `COPYBOOK_EVENTS_BUDGET_S`.
 
-SEC User-Agent: `Copybook factordynamics.com copybook@factordynamics.com`, under 10 req/s.
+SEC User-Agent: `Factor Dynamics Copybook copybook@factordynamics.com`, under 10 req/s.
 
 ## Landing changes
 
