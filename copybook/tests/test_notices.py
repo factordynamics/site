@@ -92,14 +92,14 @@ class NoticeFilers(unittest.TestCase):
             "reportDate": [r[3] for r in forms], "primaryDocument": [""] * len(forms),
             "acceptanceDateTime": [r[2] + "T20:00:00.000Z" for r in forms]}}}
 
-    def ingest(self, subs, reporters=(SUCC,)):
+    def ingest(self, subs, reporters=(SUCC,), nt=None):
         def load(cik, group, cache):
             q = {"03-31": "Q1", "06-30": "Q2", "09-30": "Q3", "12-31": "Q4"}[group[0].report_date[5:]]
             q = group[0].report_date[:4] + q
             return {k: v for k, v in book(q, cik, (AAPL, "AAPL", 100, 1000)).items() if k not in ("ok", "cik", "name")} \
                 | {"holdings": [{"ticker": "AAPL", "issuer": "ISSUER AAPL", "title": "COM", "cusip": AAPL,
                                  "put_call": None, "shares": 100, "value": 1000, "shares_type": "SH"}]}
-        nt = {"reporters": [{"cik": r, "name": f"Filer {r[-1]}"} for r in reporters], "note": ""}
+        nt = nt or {"reporters": [{"cik": r, "name": f"Filer {r[-1]}"} for r in reporters], "note": ""}
         with mock.patch.object(bulk, "fetch_submissions", return_value=subs), \
                 mock.patch.object(bulk, "load_period", side_effect=load), \
                 mock.patch.object(bulk, "notice_reporters", return_value=nt, create=True), \
@@ -130,6 +130,23 @@ class NoticeFilers(unittest.TestCase):
         self.assertFalse([r for q in ("2026Q1", "2026Q2") for r in self.changes(q) if r["cik"] == PRED])
         self.assertNotIn(PRED, (self.data / "recent_filings.json").read_text())
         self.assertNotIn(PRED, (self.data / "hedge_flow.json").read_text())
+
+    def test_a_notice_naming_no_manager_keeps_the_last_book_in_hl(self):
+        # Morningstar Investment Services' 2026Q3 13F-NT lists one otherManager, name "NONE", no CIK or file number.
+        # Nobody else is named as reporting its holdings, so its last 13F-HR book stands (notice_pending), in hl/.
+        subs = self.subs(("13F-NT", "nt-q2", "2026-08-14", "2026-06-30"), ("13F-HR", "hr-q1", "2026-05-15", "2026-03-31"))
+        rec = self.ingest(subs, nt={"reporters": [{"cik": None, "name": "NONE"}], "note": ""})
+        self.assertEqual((rec["ok"], rec["quarter"], rec.get("status")), (True, "2026Q1", None))
+        # Named by 13F file number or by name alone (Oaktree's Brookfield Corp 028-14349; Burgundy's Bank of Montreal):
+        # another manager reports the holdings.
+        for r in ({"cik": None, "name": "Brookfield Corp", "file_number": "028-14349"},
+                  {"cik": None, "name": "BANK OF MONTREAL /CAN/"}):
+            rec2 = self.ingest(subs, nt={"reporters": [r], "note": ""})
+            self.assertEqual((rec2["ok"], rec2.get("status")), (False, "reported_by_other"))
+        self.put(book("2026Q1", PRED, (AAPL, "AAPL", 100, 1000)))
+        self.run_moves()
+        rows, _ = self.holders("037833")
+        self.assertEqual((sorted(rows), rows[PRED]["period"]), ([PRED], "2026Q1"))
 
     def test_a_filer_back_on_13f_hr_after_a_notice_is_a_current_holder_with_no_buy(self):
         # 13F-NT for 2026Q2, then its own 13F-HR again for 2026Q3: current again, and the gap is no trade.

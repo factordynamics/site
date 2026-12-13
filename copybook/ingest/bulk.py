@@ -196,6 +196,16 @@ def reported_by_other(cik: str, group: list, submissions: dict) -> dict | None:
             "error": "reported by another manager: restated to a placeholder table beside a 13F notice"}
 
 
+NO_MANAGER = {"", "none", "n/a", "na", "not applicable", "-", "--"}
+
+
+def names_manager(r: dict) -> bool:
+    """An otherManager entry that names a manager: a CIK, a 13F file number, or a name that is not a placeholder
+    (Morningstar Investment Services' 2026Q3 13F-NT lists one entry, name "NONE", no CIK or file number)."""
+    return bool(r.get("cik") or (r.get("file_number") or "").strip()
+                or (r.get("name") or "").strip().strip(".").lower() not in NO_MANAGER)
+
+
 def notice_only(cik: str, metas: list, submissions: dict) -> dict | None:
     """A 13F-NT for a period after the filer's newest 13F-HR: another manager reports its holdings from then on, so its
     last book is no longer current (Vanguard Group: 13F-NT from 2026Q1, its holdings in Vanguard Capital Management's
@@ -205,8 +215,9 @@ def notice_only(cik: str, metas: list, submissions: dict) -> dict | None:
     if not later:
         return None
     n = max(later, key=lambda n: (n.report_date, n.filing_date, n.accession))
-    reporters = [r for r in notice_reporters(cik, n.accession).get("reporters") or [] if r.get("name") or r.get("cik")]
-    if not reporters:  # a notice naming no other manager: the last book stands (Oaktree 2026Q3, curated notice_pending)
+    reporters = [r for r in notice_reporters(cik, n.accession).get("reporters") or [] if names_manager(r)]
+    if not reporters:  # a notice naming no other manager (Morningstar Investment Services 2026Q3: "NONE"): the last
+        # book stands, as notice_pending (lead, Dec 13)
         return None
     return {"ok": False, "cik": cik, "name": submissions.get("name") or "", "status": "reported_by_other",
             "quarter": quarter_label(n.report_date), "accession": n.accession, "filing_date": n.filing_date,

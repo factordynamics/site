@@ -267,7 +267,9 @@ def notice_reporters(cik: str, accession: str) -> dict:
     for block in re.findall(r"<(?:\w+:)?otherManager>(.*?)</(?:\w+:)?otherManager>", doc, re.S | re.I):
         c = re.search(r"<(?:\w+:)?cik>\s*(\d+)\s*<", block, re.I)
         n = re.search(r"<(?:\w+:)?name>\s*([^<]+?)\s*<", block, re.I)
-        reporters.append({"cik": c.group(1).zfill(10) if c else None, "name": n.group(1) if n else ""})
+        f = re.search(r"<(?:\w+:)?form13FFileNumber>\s*([^<]+?)\s*<", block, re.I)
+        reporters.append({"cik": c.group(1).zfill(10) if c else None, "name": n.group(1) if n else "",
+                          **({"file_number": f.group(1)} if f else {})})
     info = re.search(r"<(?:\w+:)?additionalInformation>\s*([^<]*?)\s*<", doc, re.I)
     return {"reporters": reporters, "note": info.group(1) if info else ""}
 
