@@ -550,11 +550,25 @@ def net_parity(per_quarter: dict[str, list[list]]) -> None:
     two can't drift unseen. Logs the gap and its largest issuers; changes/ rows carry no title, so a preferred's
     trades count there and not in hl/."""
     sums: dict[str, float] = {}
+    split: dict[str, list] = {}  # issuer6 -> [in-HLQ counted, in-HLQ held, outside HLQ, in-HLQ not_common, other]
+    titles: dict[str, dict] = {}
     for q in {nq for nq, _ in NETS.values() if nq}:
         for r in quarter_rows(per_quarter, q):
             c = linked(r[5])
             if not r[8] and len(c) >= 6 and NETS.get(c[:6], (None,))[0] == q and not debt_cusip(c):
-                sums[c[:6]] = sums.get(c[:6], 0) + (r[14] or 0)
+                v = r[14] or 0
+                sums[c[:6]] = sums.get(c[:6], 0) + v
+                s = split.setdefault(c[:6], [0, 0, 0, 0, 0])
+                got = COUNTED.get((r[0], c))
+                if HLQ.get(r[0]) != q:
+                    s[2] += v
+                elif got:
+                    s[0 if got[0] is not None else 1] += v
+                elif v:
+                    if r[0] not in titles:
+                        titles[r[0]] = {linked(x.get("cusip")): x.get("title") for x in LATEST.get(r[0]) or []}
+                    s[3 if not_common(titles[r[0]].get(c), c) else 4] += v
+    net_parity_proof(sums, split)
     off = sorted(((code, net, round(sums.get(code, 0))) for code, (nq, net) in NETS.items()
                   if abs(net - sums.get(code, 0)) > max(1e6, 0.001 * abs(net))), key=lambda x: -abs(x[1] - x[2]))
     print(f"moves: net parity: {len(NETS) - len(off)}/{len(NETS)} issuers' hl/ net equal their changes/ sum; "
@@ -567,6 +581,25 @@ def net_parity(per_quarter: dict[str, list[list]]) -> None:
         print(f"moves: net parity {c} {nq}: {len(rs)} rows where (shares - prev_shares) x value/shares != value_delta, "
               f"sum {sum(r[5] - r[4] for r in rs):+,}; " + "; ".join(
                   f"{r[0]} {r[1]} {r[3]} value_delta {r[4]:+,} row-priced {r[5]:+,} ({r[6]})" for r in rs[:12]), flush=True)
+
+
+def net_parity_proof(sums: dict[str, float], split: dict[str, list]) -> list:
+    """Report only (lead, Dec 12): every issuer net_parity shows a gap for must be explained, to the dollar, by the
+    rows hl/ never counts by rule: filers whose hl/ row is another period, held lines, and not_common lines
+    (preferreds, notes, units under the common's issuer code; the rule in write_holders). An issuer whose hl/ net
+    differs from its in-period counted rows, or with other uncounted rows, is logged as unexplained."""
+    gaps, bad = 0, []
+    for code, (nq, net) in sorted(NETS.items()):
+        if abs(net - sums.get(code, 0)) <= max(1e6, 0.001 * abs(net)):
+            continue
+        gaps += 1
+        inq, held, out, nc, other = split.get(code, [0, 0, 0, 0, 0])
+        if abs(net - inq) > 1 or abs(other) > 1:
+            bad.append((code, nq, net, round(inq), round(out), round(held), round(nc), round(other)))
+    print(f"moves: net parity proof (report only): {gaps} gap issuers; explained by outside-period, held and not_common "
+          f"rows {gaps - len(bad)}; unexplained {len(bad)} (issuer, quarter, hl net, counted, outside, held, not_common, "
+          f"other): {bad[:20]}", flush=True)
+    return bad
 
 
 def align(cik: str, rows: list[dict]) -> list[dict]:
@@ -1322,6 +1355,26 @@ def write_quarters(types: dict, curated: dict, filers: dict, newest: str | None)
     return out
 
 
+STALE_BEHIND = 2  # quarters behind the newest one in hl/ (the season) that make a holder's book stale
+
+
+def stale_periods(names: dict[str, str], top: int = 10) -> dict:
+    """Report only (lead, Dec 11): hl/ holders whose book is STALE_BEHIND+ quarters behind the season, with the top
+    filers by value. A filer still counted on an old book is double counting once another manager reports its holdings
+    (Vanguard Group, Nuveen AM before 13F-NT handling)."""
+    n = lambda q: int(q[:4]) * 4 + int(q[-1])
+    season = max(HLQ.values(), default=None)
+    out = []
+    for cik, q in HLQ.items():
+        if season and n(season) - n(q) >= STALE_BEHIND:
+            rows = {code: r.get("value") or 0 for code, r in issuer_rows(LATEST.get(cik) or [])}
+            out.append({"cik": cik, "name": names.get(cik), "period": q,
+                        "rows": len(rows), "value": EQUITY.get(cik) or sum(rows.values())})
+    out.sort(key=lambda x: -x["value"])
+    return {"season": season, "filers": len(out), "rows": sum(x["rows"] for x in out),
+            "value": sum(x["value"] for x in out), "top": out[:top]}
+
+
 def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, quarter_dir: Path | None = None) -> int:
     """hl/{issuer6}.json: every 13F filer holding the stock in its latest full book (never the top-500
     public shard), with the period of that book and its change against the filer's prior quarter.
@@ -1900,7 +1953,9 @@ def main() -> int:
         for p in folder.glob("*.json"):
             if p.stem not in have:
                 b = read(p)
-                if b and b.get("ok"):
+                if b and b.get("status") == "reported_by_other":  # another manager reports it from then on: its older
+                    have.add(p.stem)  # books are no longer current (Vanguard Group 2025Q4, Nuveen AM 2024Q4), and no exits
+                elif b and b.get("ok"):
                     have.add(p.stem)
                     shards.append(b | {"cik": p.stem, "quarter": b.get("quarter") or folder.name, "_fb_only": True})
     qs = {s["quarter"] for s in shards if s.get("ok") and s.get("quarter")}
@@ -1977,11 +2032,25 @@ def main() -> int:
             FILING[cik] = filing(b)
             if b.get("equity_value"):
                 EQUITY[cik] = round(b["equity_value"])
+    # A curated page that shows another manager's book (bill-ackman: Pershing Square Inc.'s 2026Q3) counts it once, under
+    # the curated cik: the reporting cik's copy of that quarter leaves hl/, hlc/, changes/ and Flow (its filer views stay).
+    quarter_of = {s["cik"]: s.get("quarter") for s in shards}
+    for r, c in build.reported_pages().items():
+        if r in LATEST and PERIOD.get(c["cik"]) == c["quarter"] == (PERIOD.get(r) or quarter_of.get(r)):
+            for d in (LATEST, PERIOD, FILING, EQUITY, NO_PRIOR):
+                d.pop(r, None)
+            if c["quarter"] in per_quarter:
+                keep_rows(per_quarter, c["quarter"], lambda row, r=r: row[0] != r)
+            print(f"moves: {r} {c['quarter']} counted once, under curated {c['cik']}", flush=True)
     added = write_links(max((s.get("quarter") or "" for s in shards), default=None))
     print(f"moves: CUSIP reissues: {len(build.cusip_links())} linked ({', '.join(added) or 'none'} new this run): "
           + "; ".join(f"{o}->{v['new']} {v.get('ticker')} {v.get('filers')} filers" for o, v in build.cusip_links().items()),
           flush=True)
     print(f"moves: holder index for {write_holders(shards, types, curated, filers)} issuers", flush=True)
+    st = stale_periods({s["cik"]: s.get("name") for s in shards})
+    print(f"moves: stale periods (report only): {st['filers']} filers in hl/ with a book {STALE_BEHIND}+ quarters behind "
+          f"{st['season']}, {st['rows']} issuer rows, ${st['value']:,.0f}; top 10 by value: "
+          + "; ".join(f"{x['cik']} {x['name']} {x['period']} ${x['value']:,.0f}" for x in st["top"]), flush=True)
     release_holder_tables()
     # changes/ and the filer views (fq/) of each filer's latest book from the same lines and holds as hl/ (lead, Nov 11):
     # held rows listed with change "unknown" and no $, counted rows with hl/'s trade.
