@@ -55,8 +55,7 @@ pimco, allianz, franklin, gqg, dme capital, bill & melinda
 }
 
 
-def parse_index(path: Path, forms: frozenset[str] = frozenset({"13F-HR", "13F-HR/A"})) -> dict[str, dict]:
-    """Newest filing per CIK of the given forms in an EDGAR form.idx (13F-HR and 13F-HR/A by default)."""
+def parse_index(path: Path) -> dict[str, dict]:
     text = path.read_text(errors="replace")
     lines = text.splitlines()
     start = 0
@@ -67,7 +66,7 @@ def parse_index(path: Path, forms: frozenset[str] = frozenset({"13F-HR", "13F-HR
     out: dict[str, dict] = {}
     for line in lines[start:]:
         form = line[:12].strip()
-        if form not in forms:
+        if form not in {"13F-HR", "13F-HR/A"}:
             continue
         name = clean_name(line[12:74])
         rest = line[74:].split()
@@ -91,7 +90,7 @@ def parse_index(path: Path, forms: frozenset[str] = frozenset({"13F-HR", "13F-HR
         rec = {"cik": cik, "name": name, "filing_date": date, "form": form}
         prev = out.get(cik)
         if prev is None or date > prev["filing_date"] or (
-            date == prev["filing_date"] and form in ("13F-HR", "13F-NT")
+            date == prev["filing_date"] and form == "13F-HR"
         ):
             out[cik] = rec
     return out
