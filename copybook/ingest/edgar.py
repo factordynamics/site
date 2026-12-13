@@ -260,6 +260,16 @@ def list_notices(submissions: dict) -> list[FilingMeta]:
     return list_13f(submissions, NOTICE_FORMS)
 
 
+NO_MANAGER = {"", "none", "n/a", "na", "not applicable", "-", "--"}
+
+
+def names_manager(r: dict) -> bool:
+    """An otherManager entry that names a manager: a CIK, a 13F file number, or a name that is not a placeholder
+    (Morningstar Investment Services' 2026Q3 13F-NT lists one entry, name "NONE", no CIK or file number)."""
+    return bool(r.get("cik") or (r.get("file_number") or "").strip()
+                or (r.get("name") or "").strip().strip(".").lower() not in NO_MANAGER)
+
+
 def notice_reporters(cik: str, accession: str) -> dict:
     """Other managers named on a 13F-NT cover page, plus its explanation."""
     doc = fetch_primary_doc(cik, accession) or ""
@@ -271,7 +281,7 @@ def notice_reporters(cik: str, accession: str) -> dict:
         reporters.append({"cik": c.group(1).zfill(10) if c else None, "name": n.group(1) if n else "",
                           **({"file_number": f.group(1)} if f else {})})
     info = re.search(r"<(?:\w+:)?additionalInformation>\s*([^<]*?)\s*<", doc, re.I)
-    return {"reporters": reporters, "note": info.group(1) if info else ""}
+    return {"reporters": reporters, "note": info.group(1) if info else "", "file_numbers": True}
 
 
 def fetch_primary_doc(cik: str, accession: str) -> str | None:

@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 
 from ingest.build import WEB, amend_type, consensus, load_period, quarter_label
 from ingest.parse import dollars_as_filed, row_overstated
-from ingest.edgar import (NOTICE_FORMS, REQUESTS, fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, notice_reporters,
+from ingest.edgar import (NOTICE_FORMS, REQUESTS, names_manager, fetch_primary_doc, fetch_submissions, get, list_13f, list_notices, notice_reporters,
                           quarter_groups)
 from ingest.universe import parse_index, slugify
 
@@ -194,16 +194,6 @@ def reported_by_other(cik: str, group: list, submissions: dict) -> dict | None:
             "quarter": quarter_label(group[0].report_date), "accession": m.accession, "filing_date": m.filing_date,
             "accepted_at": m.accepted_at or None, "notice": max(notices, key=lambda n: n.filing_date).accession,
             "error": "reported by another manager: restated to a placeholder table beside a 13F notice"}
-
-
-NO_MANAGER = {"", "none", "n/a", "na", "not applicable", "-", "--"}
-
-
-def names_manager(r: dict) -> bool:
-    """An otherManager entry that names a manager: a CIK, a 13F file number, or a name that is not a placeholder
-    (Morningstar Investment Services' 2026Q3 13F-NT lists one entry, name "NONE", no CIK or file number)."""
-    return bool(r.get("cik") or (r.get("file_number") or "").strip()
-                or (r.get("name") or "").strip().strip(".").lower() not in NO_MANAGER)
 
 
 def notice_only(cik: str, metas: list, submissions: dict) -> dict | None:

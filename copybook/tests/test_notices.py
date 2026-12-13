@@ -215,6 +215,9 @@ class NoticeFilers(unittest.TestCase):
                 "status": "reported_by_other", "reported_by": {"cik": R, "name": "PERSHING SQUARE INC."},
                 "accession": f"{R}-2026Q3", "filing_date": "2026-11-16", "holdings": [line], "exited": []}
         (self.data / "bill-ackman.json").write_text(json.dumps(page))
+        (self.data / "bill-ackman-history.json").write_text(json.dumps({"slug": "bill-ackman", "cik": C, "history": [
+            {"quarter": "2026Q3", "status": "notice", "reported_by": {"cik": R, "name": "PERSHING SQUARE INC."}},
+            {"quarter": "2026Q2", "status": "filed", "reported_by": None}]}))
         (self.data / "index.json").write_text(json.dumps({"managers": [
             {"cik": C, "slug": "bill-ackman", "name": page["name"], "manager": "Bill Ackman"}]}))
         # A non-curated filer reported by another manager changes nothing for that manager.
@@ -237,6 +240,39 @@ class NoticeFilers(unittest.TestCase):
         self.assertEqual([(h[0], h[8]) for h in held if h[4]], [(C, "trimmed")])
         self.assertEqual(json.loads((self.data / "bill-ackman.json").read_text()), page)
         self.assertEqual((sorted(self.holders("037833")[0]), self.holders("037833")[1]["added"]), ([R2], 1))
+
+    def test_a_curated_page_keeping_its_own_book_never_dedupes_a_named_manager(self):
+        # howard-marks (Oaktree Capital Management): its 2026Q3 13F-NT names Brookfield Corp 028-14349, Russell and
+        # Hartree, by name and file number. The page keeps its own 2026Q2 book, now reported_by_other with every named
+        # manager listed, and never Brookfield's book. Brookfield's hl/ rows stay whole even if the page carries a
+        # reported_by with its CIK: the Pershing dedupe only fires when the page shows the reporting CIK's book.
+        from ingest import build
+        named = [{"name": "Brookfield Corp", "file_number": "028-14349", "cik": None},
+                 {"name": "Russell Investments Group, Ltd.", "file_number": "028-17598", "cik": None}]
+        st = build.manager_status([{"quarter": "2026Q2", "report_date": "2026-06-30"}],
+                                  [{"quarter": "2026Q3", "report_date": "2026-09-30", "reason": "notice",
+                                    "reported_by": None, "reported_by_managers": named}], "2026-12-13")
+        self.assertEqual((st["status"], st["reported_by_managers"], "reported_by" in st),
+                         ("reported_by_other", named, False))
+        self.assertIn("Brookfield Corp (028-14349)", st["status_note"])
+        C, R = "0000949509", "0001001085"
+        self.put(book("2026Q1", C, (AAPL, "AAPL", 100, 1000)), shard=False)
+        self.put(book("2026Q2", C, (AAPL, "AAPL", 100, 1100)))
+        self.put(book("2026Q1", R, (AAPL, "AAPL", 500, 5000)), shard=False)
+        self.put(book("2026Q2", R, (AAPL, "AAPL", 600, 6600)))
+        page = {"cik": C, "slug": "howard-marks", "name": "Oaktree Capital Management", "quarter": "2026Q2",
+                "status": "reported_by_other", "reported_by": {"cik": R, "name": "Brookfield Corp"},
+                "reported_by_managers": named, "accession": f"{C}-2026Q2", "holdings": [], "exited": []}
+        (self.data / "howard-marks.json").write_text(json.dumps(page))
+        (self.data / "howard-marks-history.json").write_text(json.dumps({"slug": "howard-marks", "cik": C, "history": [
+            {"quarter": "2026Q2", "status": "filed", "reported_by": None}]}))
+        (self.data / "index.json").write_text(json.dumps({"managers": [
+            {"cik": C, "slug": "howard-marks", "name": page["name"], "manager": "Howard Marks"}]}))
+        self.run_moves()
+        rows, _ = self.holders("037833")
+        self.assertEqual((rows[R]["period"], rows[R]["shares"]), ("2026Q2", 600))
+        self.assertNotIn("counted once, under curated", self.log)
+
 
 
 if __name__ == "__main__":

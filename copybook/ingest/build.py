@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from ingest.figi import load_cache as load_cusip_map
 from ingest.alerts import MAX_AGE_DAYS, age_days, email_body, new_filings, next_periods, previous_periods, send_email
 from ingest.edgar import (
+    names_manager,
     write_stamped,
     amendment_cover,
     fetch_info_table,
@@ -196,7 +197,10 @@ def notice_info(cik: str, meta) -> dict:
     global _NOTICES
     if _NOTICES is None:
         _NOTICES = json.loads(NOTICE_PATH.read_text()) if NOTICE_PATH.exists() else {}
-    if meta.accession not in _NOTICES:
+    got = _NOTICES.get(meta.accession)
+    # read again once when a manager is named without a CIK and the cached copy predates file numbers (Oaktree's
+    # 2026Q3 notices name Brookfield Corp 028-14349, Russell, Hartree by name and file number only)
+    if got is None or (not got.get("file_numbers") and any(not r.get("cik") for r in got.get("reporters") or [])):
         _NOTICES[meta.accession] = notice_reporters(cik, meta.accession)
     return _NOTICES[meta.accession]
 
@@ -248,10 +252,15 @@ def notice_periods(cik: str, metas: list, notices: list, cache: dict) -> tuple[l
         done.add(nt.report_date)
         info = notice_info(cik, nt)
         named = [r for r in info["reporters"] if r.get("cik")]
+        # every manager the notice names, by CIK, 13F file number or name (lead, Dec 13): the page keeps its own last
+        # book and says who reports now; it never shows those managers' books (Brookfield's is not Oaktree's)
+        managers = [{"name": r.get("name") or "", "file_number": r.get("file_number"), "cik": r.get("cik")}
+                    for r in info["reporters"] if names_manager(r)]
         if len(named) > 1:  # each named manager reports part of the book (MFG's notices name 9): none of them is it
             skipped.append({"quarter": quarter_label(nt.report_date), "report_date": nt.report_date,
                             "notice_accession": nt.accession, "notice_filing_date": nt.filing_date,
                             "notice_note": info.get("note") or "", "reported_by": None, "reason": "notice",
+                            "reported_by_managers": managers,
                             "detail": f"13F-NT names {len(named)} other managers, each reporting part of its holdings"})
             continue
         rep = named[0] if named else None
@@ -264,7 +273,9 @@ def notice_periods(cik: str, metas: list, notices: list, cache: dict) -> tuple[l
             "reported_by": {"cik": rep["cik"], "name": rep["name"]} if rep else None,
         }
         if rep is None:
-            skipped.append(base | {"reason": "notice", "detail": "13F-NT names no other manager"})
+            skipped.append(base | {"reason": "notice", "reported_by_managers": managers,
+                                   "detail": "13F-NT names other managers with no CIK" if managers
+                                   else "13F-NT names no other manager"})
             continue
         groups = {g[0].report_date: g for g in quarter_groups(list_13f(submissions_for(rep["cik"])), 12)}
         if newest is None:
@@ -322,6 +333,12 @@ def manager_status(history: list[dict], skipped: list[dict], today: str, cik: st
             return {"status": "empty_latest", "status_note":
                     f"The {s['quarter']} 13F filed{filed} lists no holdings (a blank or placeholder "
                     f"information table); showing {q}."}
+        if s["reason"] == "notice" and s.get("reported_by_managers"):
+            who = ", ".join(m["name"] + (f" ({m['file_number']})" if m.get("file_number") else "")
+                            for m in s["reported_by_managers"])
+            return {"status": "reported_by_other", "reported_by_managers": s["reported_by_managers"], "status_note":
+                    f"From {s['quarter']} its holdings are reported by {who} (13F notice). Showing {q}, the last "
+                    f"book it filed itself."}
         if s["reason"] == "notice":
             return {"status": "notice_pending", "status_note":
                     f"Filed a 13F notice for {s['quarter']} ({s.get('detail')}); showing {q}."}
@@ -2108,7 +2125,12 @@ def reported_pages() -> dict[str, dict]:
     for m in read(DATA / "index.json").get("managers") or []:
         b = read(DATA / f"{m['slug']}.json")
         r = (b.get("reported_by") or {}).get("cik")
-        if b.get("status") == "reported_by_other" and r and r != m["cik"] and b.get("quarter"):
+        # only a page that shows the reporting cik's own book (its accession is that filer's), never a page that
+        # keeps its own last book while a notice names who reports now (howard-marks: Brookfield, Russell, Hartree)
+        hist = b.get("history") or read(DATA / f"{m['slug']}-history.json").get("history") or []
+        shows = any(q.get("quarter") == b.get("quarter") and (q.get("reported_by") or {}).get("cik") == r
+                    and q.get("status") in ("notice", "successor") for q in hist)
+        if b.get("status") == "reported_by_other" and r and r != m["cik"] and b.get("quarter") and shows:
             out[r] = {"cik": m["cik"], "quarter": b["quarter"]}
     return out
 
