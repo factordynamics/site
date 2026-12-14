@@ -661,7 +661,7 @@ function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; n
             </Fragment>
           )
         })}
-        .
+        {list[list.length - 1].name.trim().endsWith('.') ? '' : '.'}
       </p>
     </div>
   )
