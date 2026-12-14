@@ -299,20 +299,42 @@ export class CuratedRedirect extends Error {
   }
 }
 
-type Shard = { cik: string; name: string; accession?: string; filing_date: string; report_date: string; quarter: string; prev_quarter?: string | null; sec_url: string; position_count: number; total_value: number; truncated?: boolean; columns: string[]; rows: unknown[][] }
+/** A manager that files another filer's holdings (13F-NT "Other Managers Reporting"); cik is null when the notice names it only by name or file number. */
+export type ReportingManager = { cik: string | null; name: string; file_number?: string | null }
+
+type Shard = { cik: string; name: string; accession?: string; filing_date: string; report_date: string; quarter: string; prev_quarter?: string | null; sec_url: string; position_count: number; total_value: number; truncated?: boolean; columns: string[]; rows: unknown[][]; ok?: boolean; status?: string; notice?: string; reported_by?: ReportingManager[] }
 
 /** Any 13F filer's latest filing, from data/f/{cik}.json. */
 async function loadFiler(slug: string): Promise<ManagerFile> {
   let cik = filerCiks.get(slug)
   if (!cik) {
     const all = await getJSON<{ filers: Filer[] }>(`${DATA}filers.json`)
-    cik = all.filers.find((f) => f.slug === slug && f.ok !== false)?.cik
+    // ok:false filers have no holdings; the shard says whether another manager reports them (13F-NT).
+    cik = all.filers.find((f) => f.slug === slug)?.cik
     if (!cik) throw new Error(`404 ${slug}`)
   }
   const idx = await getJSON<{ managers: Manager[] }>(live('index.json'))
   const curated = idx.managers.find((m) => m.ok && m.cik.replace(/^0+/, '') === cik!.replace(/^0+/, ''))
   if (curated) throw new CuratedRedirect(curated.slug)
   const f = await getJSON<Shard>(`${DATA}f/${cik.padStart(10, '0')}.json`)
+  if (f.ok === false) {
+    if (f.status !== 'reported_by_other' || !f.reported_by?.length) throw new Error(`404 ${slug}`)
+    const name = displayName(f.name)
+    const acc = f.notice ?? f.accession
+    return {
+      cik: f.cik,
+      name,
+      manager: name,
+      slug,
+      ok: true,
+      quarter: f.quarter,
+      filing_date: f.filing_date,
+      sec_url: acc ? `https://www.sec.gov/Archives/edgar/data/${f.cik.replace(/^0+/, '')}/${acc.replace(/-/g, '')}/${acc}-index.html` : '',
+      filer: true,
+      holdings: [],
+      ...({ status: 'reported_by_other', reported_by: f.reported_by } as object),
+    } as ManagerFile
+  }
   const col = Object.fromEntries(f.columns.map((c, i) => [c, i]))
   const total = f.total_value || 1
   const holdings = cleanBook(

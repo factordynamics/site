@@ -18,7 +18,7 @@ import { aboutET, fridayAfter, loadCardSet, loadCards, loadExpected, loadRecap, 
 import { EdgarClosed } from '../components/EdgarClosed'
 import { TRIAL_DAYS, TRIAL_LINE } from '../config'
 import { track } from '../lib/track'
-import { loadIndex } from '../lib/data'
+import { loadFilers, loadIndex, type ReportingManager } from '../lib/data'
 import { investorTitle, recapTitle } from '../lib/titles.mjs'
 import { CuratedRedirect, displayName, pricingTo, useTitle, shortName, dateLabel, loadManager, money, pct, quarterLabel, secFilerUrl, shareClass, sharesFmt, splitApplied, splitRatio, useAsync, unreliable, flagNote, flagOf, heldLinesNote, misfiledNote, notFound, sectorOf, type Holding, type ManagerFile } from '../lib/data'
 
@@ -112,6 +112,8 @@ export function ManagerPage() {
 
   const status = f ? fundStatus(f).status : 'current'
   const stale = !['current', 'reported_by_other', 'notice_pending'].includes(status)
+  // A filer whose holdings other managers now report (13F-NT) has no book of its own: its name and that note only.
+  const handedOff = Boolean(f?.filer && status === 'reported_by_other' && !f.holdings.length)
   // An empty or unreadable newest filing still counts as filed: the page shows the last readable quarter.
   const shownLabel = f ? (status === 'empty_latest' || status === 'unreadable_latest' ? `Showing ${quarterLabel(f.quarter)}` : `Last filed ${quarterLabel(f.quarter)}`) : ''
   return (
@@ -131,7 +133,7 @@ export function ManagerPage() {
             <h1 className="text-[34px] font-semibold leading-[1.05] tracking-[-0.04em] md:text-[44px]">{f?.manager ?? '\u00a0'}</h1>
             <p className="mt-1 flex min-h-6 flex-wrap items-center gap-2 text-[15px] text-ink-2">
               {f && f.name !== f.manager && <span>{f.name}</span>}
-              {f && <Badge tone={stale ? 'warn' : 'neutral'}>{stale ? shownLabel : `${quarterLabel(f.quarter)} 13F`}</Badge>}
+              {f && <Badge tone={stale ? 'warn' : 'neutral'}>{stale ? shownLabel : `${quarterLabel(f.quarter)} 13F${handedOff ? ' notice' : ''}`}</Badge>}
             </p>
           </div>
         </div>
@@ -206,6 +208,8 @@ export function ManagerPage() {
       {f && status !== 'reported_by_other' && <FundNotice f={f} />}
       {f && status === 'reported_by_other' && <Provenance f={f} />}
 
+      {!handedOff && (
+      <>
       {/* The newest news first: on a phone "Since the last 13F" (Form 4s and 13D/Gs filed after it) sits right
           under the header; on wider screens it follows the summary figures. It renders nothing when empty. */}
       <div className="flex flex-col">
@@ -493,10 +497,12 @@ export function ManagerPage() {
           </div>
         )}
       </section>
+      </>
+      )}
 
       <Signup source="investor" className="mt-6" />
 
-      {f && (
+      {f && !handedOff && (
         <p className="mt-6 text-[13px] leading-relaxed text-ink-3">
           Source: {f.name} Form 13F-HR for the period ending {dateLabel(f.report_date)}, filed {dateLabel(f.filing_date)}.{' '}
           <a href={f.sec_url} className="underline underline-offset-2 hover:text-ink">
@@ -612,20 +618,52 @@ function fridayLine(name: string, day: string, filer: string) {
   return `Free followers get ${possessive(shortFirst(name, filer))} moves in Friday’s email (${shortDay(fr.day)}, ${when}).`
 }
 
-/** A fund whose holdings another entity files (Ackman: Pershing Square Inc.): said once, under the name. */
-function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; name?: string } | null } }) {
-  const by = f.reported_by?.name ? displayName(f.reported_by.name) : 'an affiliated filer'
+/** A fund whose holdings another entity files, said once under the name: one filer (Ackman: Pershing Square Inc.),
+ *  or the managers a 13F-NT names (reported_by on all-filer pages, reported_by_managers on curated ones such as Oaktree's),
+ *  linked where we have their page. A curated page keeps its own last book, labeled with its quarter. */
+function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; name?: string } | ReportingManager[] | null; reported_by_managers?: ReportingManager[] | null } }) {
+  const list = Array.isArray(f.reported_by) ? f.reported_by : f.reported_by_managers?.length ? f.reported_by_managers : null
+  const pages = useAsync(
+    async () => {
+      if (!list) return new Map<string, string>()
+      const [idx, filers] = await Promise.all([loadIndex(), loadFilers()])
+      const bare = (c: string) => c.replace(/^0+/, '')
+      const map = new Map(filers.filter((x) => x.ok !== false).map((x) => [bare(x.cik), x.slug]))
+      for (const m of idx.managers) if (m.ok) map.set(bare(m.cik), m.slug)
+      return map
+    },
+    [f.slug],
+  )
+  const link = (to: string, text: string) => (
+    <Link to={to} className="underline decoration-line-2 underline-offset-2 hover:text-ink">
+      {text}
+    </Link>
+  )
+  if (!list) {
+    const one = f.reported_by && !Array.isArray(f.reported_by) ? f.reported_by : null
+    const by = one?.name ? displayName(one.name) : 'an affiliated filer'
+    return <p className="mt-4 text-[12.5px] text-ink-3">Holdings reported by {one?.slug ? link(`/investors/${one.slug}/`, by) : by}</p>
+  }
+  // Names such as "Vanguard Global Advisers, LLC" carry their own commas.
+  const sep = list.some((r) => r.name.includes(',')) ? '; ' : ', '
   return (
-    <p className="mt-4 text-[12.5px] text-ink-3">
-      Holdings reported by{' '}
-      {f.reported_by?.slug ? (
-        <Link to={`/investors/${f.reported_by.slug}/`} className="underline decoration-line-2 underline-offset-2 hover:text-ink">
-          {by}
-        </Link>
-      ) : (
-        by
-      )}
-    </p>
+    <div className="mt-4 text-[12.5px] text-ink-3">
+      {f.holdings.length > 0 && <p className="font-medium text-ink-2">Last 13F filed: {quarterLabel(f.quarter)}</p>}
+      <p className={f.holdings.length ? 'mt-0.5' : ''}>
+        Holdings now reported by{' '}
+        {list.map((r, i) => {
+          const name = displayName(r.name)
+          const slug = r.cik ? pages.data?.get(r.cik.replace(/^0+/, '')) : undefined
+          return (
+            <Fragment key={`${r.cik ?? r.file_number ?? r.name}-${i}`}>
+              {i > 0 && (i === list.length - 1 ? ' and ' : sep)}
+              {slug ? link(`/investors/${slug}/`, name) : name}
+            </Fragment>
+          )
+        })}
+        .
+      </p>
+    </div>
   )
 }
 
