@@ -668,10 +668,11 @@ function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; n
 }
 
 /** The first quarter another manager reports: the earliest 13F notice after the book shown, else the quarter after it. */
-function fromQuarter(f: { quarter: string; skipped_quarters?: { quarter: string; reason?: string }[] }) {
-  const n = (f.skipped_quarters ?? []).filter((x) => x.reason === 'notice' && x.quarter > f.quarter).map((x) => x.quarter).sort()
+function fromQuarter(f: { quarter?: string; skipped_quarters?: { quarter: string; reason?: string }[] }) {
+  const shown = f.quarter ?? ''
+  const n = (f.skipped_quarters ?? []).filter((x) => x.reason === 'notice' && x.quarter > shown).map((x) => x.quarter).sort()
   if (n.length) return n[0]
-  const [y, q] = f.quarter.split('Q').map(Number)
+  const [y, q] = shown.split('Q').map(Number)
   return q === 4 ? `${y + 1}Q1` : `${y}Q${q + 1}`
 }
 
