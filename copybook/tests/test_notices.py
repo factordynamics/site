@@ -197,6 +197,8 @@ class NoticeFilers(unittest.TestCase):
         self.assertEqual((stale["season"], stale["filers"]), ("2026Q3", 1))
         self.assertEqual([(x["cik"], x["period"]) for x in stale["top"]], [(OLD, "2026Q1")])
         self.assertIn("moves: stale periods (report only): 1 filers", self.log)
+        # every stale filer gets its own log line, not only the top 10 by value
+        self.assertIn(f"moves: stale period: {OLD} Filer 4 2026Q1 1 rows $100", self.log)
 
     def test_a_curated_page_showing_another_managers_book_counts_it_once(self):
         # bill-ackman (Pershing Square Capital Management) is reported_by_other for 2026Q3: its page shows Pershing

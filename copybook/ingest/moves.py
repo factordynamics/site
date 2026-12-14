@@ -1372,7 +1372,7 @@ def stale_periods(names: dict[str, str], top: int = 10) -> dict:
                         "rows": len(rows), "value": EQUITY.get(cik) or sum(rows.values())})
     out.sort(key=lambda x: -x["value"])
     return {"season": season, "filers": len(out), "rows": sum(x["rows"] for x in out),
-            "value": sum(x["value"] for x in out), "top": out[:top]}
+            "value": sum(x["value"] for x in out), "top": out[:top], "all": out}
 
 
 def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, quarter_dir: Path | None = None) -> int:
@@ -2051,6 +2051,9 @@ def main() -> int:
     print(f"moves: stale periods (report only): {st['filers']} filers in hl/ with a book {STALE_BEHIND}+ quarters behind "
           f"{st['season']}, {st['rows']} issuer rows, ${st['value']:,.0f}; top 10 by value: "
           + "; ".join(f"{x['cik']} {x['name']} {x['period']} ${x['value']:,.0f}" for x in st["top"]), flush=True)
+    # every one of them, a line each, in the run's log (lead, Dec 14: Morningstar's 2025Q1 book is not in the top 10)
+    for x in st["all"]:
+        print(f"moves: stale period: {x['cik']} {x['name']} {x['period']} {x['rows']} rows ${x['value']:,.0f}", flush=True)
     release_holder_tables()
     # changes/ and the filer views (fq/) of each filer's latest book from the same lines and holds as hl/ (lead, Nov 11):
     # held rows listed with change "unknown" and no $, counted rows with hl/'s trade.
