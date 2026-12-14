@@ -621,7 +621,7 @@ function fridayLine(name: string, day: string, filer: string) {
 /** A fund whose holdings another entity files, said once under the name: one filer (Ackman: Pershing Square Inc.),
  *  or the managers a 13F-NT names (reported_by on all-filer pages, reported_by_managers on curated ones such as Oaktree's),
  *  linked where we have their page. A curated page keeps its own last book, labeled with its quarter. */
-function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; name?: string } | ReportingManager[] | null; reported_by_managers?: ReportingManager[] | null } }) {
+function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; name?: string } | ReportingManager[] | null; reported_by_managers?: ReportingManager[] | null; skipped_quarters?: { quarter: string; reason?: string }[] } }) {
   const list = Array.isArray(f.reported_by) ? f.reported_by : f.reported_by_managers?.length ? f.reported_by_managers : null
   const pages = useAsync(
     async () => {
@@ -650,7 +650,7 @@ function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; n
     <div className="mt-4 text-[12.5px] text-ink-3">
       {f.holdings.length > 0 && <p className="font-medium text-ink-2">Last 13F filed: {quarterLabel(f.quarter)}</p>}
       <p className={f.holdings.length ? 'mt-0.5' : ''}>
-        Holdings now reported by{' '}
+        {f.holdings.length ? `From ${quarterLabel(fromQuarter(f))}, holdings are reported by` : 'Holdings now reported by'}{' '}
         {list.map((r, i) => {
           const name = displayName(r.name)
           const slug = r.cik ? pages.data?.get(r.cik.replace(/^0+/, '')) : undefined
@@ -665,6 +665,14 @@ function Provenance({ f }: { f: ManagerFile & { reported_by?: { slug?: string; n
       </p>
     </div>
   )
+}
+
+/** The first quarter another manager reports: the earliest 13F notice after the book shown, else the quarter after it. */
+function fromQuarter(f: { quarter: string; skipped_quarters?: { quarter: string; reason?: string }[] }) {
+  const n = (f.skipped_quarters ?? []).filter((x) => x.reason === 'notice' && x.quarter > f.quarter).map((x) => x.quarter).sort()
+  if (n.length) return n[0]
+  const [y, q] = f.quarter.split('Q').map(Number)
+  return q === 4 ? `${y + 1}Q1` : `${y}Q${q + 1}`
 }
 
 /** "plus 4 quarters of history (since Q4 2025)": this filer's own history_quarters, the history button's source. */
