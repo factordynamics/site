@@ -1422,8 +1422,10 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
             if len(c) >= 8 and debt_cusip(c) and not r.get("put_call") and r.get("shares_type") != "PRN" \
                     and not not_common(r.get("title")):
                 DEBT_LINES.add((c[:6], cik))  # filed as shares under the issuer's prefix: kept out by its CUSIP alone
+            # A merged_misfiled line is the common, matched at the common's price, whatever its filed title (lead, Dec 15:
+            # Nomura 2026Q3 AFRM, 14,255 shares filed as 00827BAD8 "NOTE 0.750%12/1" at $69.23).
             if len(c) < 6 or c.startswith("000000") or r.get("put_call") or r.get("shares_type") == "PRN" \
-                    or not_common(r.get("title"), c):
+                    or (not_common(r.get("title"), c) and r.get("cusip_pair") != "merged_misfiled"):
                 continue  # preferreds and notes share the common stock's issuer code (BAC 060505682) but aren't its holders
             # A flagged line (build.hold) shows its reliable side only and no $ trade. unreliable "value" (BMO 2026Q3
             # TEVA at ~$4,005 a share): its shares and change stand (added +159,272), its value stays out of weights

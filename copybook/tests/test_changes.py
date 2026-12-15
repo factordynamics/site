@@ -384,6 +384,46 @@ class PerClassFilesTest(unittest.TestCase):
                     g.clear()
                     g.update(v)
 
+    def test_a_merged_misfiled_line_counts_as_the_common_and_a_real_note_does_not(self):
+        # Nomura 2026Q3 (0000905148-26-004867): 14,255 AFRM shares filed as 00827BAD8 "NOTE 0.750%12/1" at $69.23, the
+        # common's price, merged into 00827B106 by the change step. A second filer's real note under the same code,
+        # priced as a note and never merged, stays out of hl/.
+        import tempfile
+        from pathlib import Path as P
+        from ingest import moves
+        base = {"ticker": "AFRM", "issuer": "AFFIRM HLDGS INC", "put_call": None, "shares_type": "SH",
+                "value_delta_basis": "trade"}
+        nomura = base | {"cusip": "00827B106", "cusip_as_filed": "00827BAD8", "title": "NOTE 0.750%12/1",
+                         "shares": 14255, "prev_shares": 159619, "value": 986863, "prev_value": 11050304,
+                         "change": "trimmed", "value_delta": -10063441, "cusip_pair": "merged_misfiled",
+                         "filed_cusip": "00827BAD8", "filed_price": 69.2293, "matched_cusip": "00827B106"}
+        note = base | {"cusip": "00827BAD8", "title": "NOTE 0.750%12/1", "shares": 5000, "prev_shares": 0,
+                       "value": 4900000, "prev_value": 0, "change": "new", "value_delta": 4900000}
+        common = base | {"cusip": "00827B106", "title": "COM CL A", "shares": 1000, "prev_shares": 0, "value": 69229,
+                         "prev_value": 0, "change": "new", "value_delta": 69229}
+        books = {"0001163653": [nomura], "0000000002": [note], "0000000003": [common]}
+        saved = (moves.DATA, dict(moves.LATEST), dict(moves.PERIOD), dict(moves.FILING), set(moves.MF_TICKERS))
+        with tempfile.TemporaryDirectory() as d:
+            moves.DATA = P(d)
+            try:
+                moves.MF_TICKERS.clear()
+                moves.MF_TICKERS.add("ZZZZX")
+                moves.LATEST.clear()
+                moves.LATEST.update(books)
+                moves.PERIOD.update({c: "2026Q3" for c in books})
+                shards = [{"cik": c, "name": c, "quarter": "2026Q3", "accession": "x", "filing_date": "2026-11-16"}
+                          for c in books]
+                moves.write_holders(shards, {}, {}, {})
+                hl = json.loads((P(d) / "hlf" / "00827B.json").read_text())
+                self.assertEqual(sorted(dict(zip(hl["columns"], r))["cik"] for r in hl["rows"]),
+                                 ["0000000003", "0001163653"])
+                self.assertEqual(hl["counts"]["net"], -10063441 + 69229)
+            finally:
+                moves.DATA = saved[0]
+                for g, v in zip((moves.LATEST, moves.PERIOD, moves.FILING, moves.MF_TICKERS), saved[1:]):
+                    g.clear()
+                    g.update(v)
+
 
 if __name__ == "__main__":
     unittest.main()
