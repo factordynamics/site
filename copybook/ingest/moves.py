@@ -1779,6 +1779,10 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         print(f"moves: class parity: every filer's hlc/ value, prev_value and value_delta sum to its hl/ row; "
               f"{n_files} hlc/ files for {len(SPLIT)} issuers ({len(classes)} share-class, "
               f"{len(SPLIT) - len(classes)} fund); BRK 084670: {classes.get('084670')}", flush=True)
+    # Only codes with an hl/ file (L1701 keeps issuers with a ticker): G3121H, two classes and no ticker, was in
+    # `classes` with no hl/G3121H.json (lead, Dec 15).
+    funds = {code: v for code, v in funds.items() if f"{code}.json" in keep}
+    classes = {code: v for code, v in classes.items() if f"{code}.json" in keep}
     write(out / "index.json", {"note": "ticker -> issuer code (first 6 of the CUSIP); one file per issuer in hl/",
                                "schema": HL_SCHEMA,
                                "types_sig": signature(types), "tickers": dict(sorted(index.items())), "funds": funds,

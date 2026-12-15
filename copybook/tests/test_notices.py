@@ -200,6 +200,20 @@ class NoticeFilers(unittest.TestCase):
         # every stale filer gets its own log line, not only the top 10 by value
         self.assertIn(f"moves: stale period: {OLD} Filer 4 2026Q1 1 rows $100", self.log)
 
+    def test_every_code_the_holder_index_names_has_an_hl_file(self):
+        # G3121H (Dec 15): two share classes and no ticker, so moves kept no hl/G3121H.json, yet hl/index.json still
+        # listed it in `classes`; the bucket's old copy could not be deleted while the index named it.
+        a = book("2026Q3", PLAIN, (AAPL, "AAPL", 50, 650))
+        a["rows"] += [[None, "ISSUER G3121H", t, c, None, s, v, "SH", a["accession"], None, None, None, None]
+                      for t, c, s, v in (("CL A ORD", "G3121H103", 10, 100), ("CL B ORD", "G3121H111", 20, 200))]
+        self.put(a)
+        self.put(book("2026Q3", OLD, (AAPL, "AAPL", 10, 130)))
+        self.run_moves()
+        idx = json.loads((self.data / "hl" / "index.json").read_text())
+        named = set(idx["tickers"].values()) | set(idx["funds"]) | set(idx["classes"])
+        self.assertIn("037833", named)
+        self.assertEqual(sorted(c for c in named if not (self.data / "hl" / f"{c}.json").exists()), [])
+
     def test_a_curated_page_showing_another_managers_book_counts_it_once(self):
         # bill-ackman (Pershing Square Capital Management) is reported_by_other for 2026Q3: its page shows Pershing
         # Square Inc.'s book. hl/ counted that book under both CIKs (17 issuers, the MSFT trim twice in Flow). Once now,
