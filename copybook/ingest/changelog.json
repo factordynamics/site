@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-15-single-line-x1000",
+   "date": "2026-12-15",
+   "kind": "correction",
+   "title": "Past-quarter holdings no longer read 1,000 times too high from one line's price, and 64 stale holder pages removed",
+   "body": "This corrects a units error. It is not a market move. Some 13F filers report values in dollars, others in thousands. For past quarters, a single line priced at about 1/1000 of other filers' price for the same stock was multiplied by 1,000, even when the rest of that filer's book showed it reports in dollars (Diamant's 2026Q1 COST line read $6.73B against $6.73M filed). Now a line is scaled by 1,000 only when the filer's whole book prices as a thousands filer; otherwise the line is held at its filed value. Rows in the past-quarter holder data read 10x or more above what the filer filed fell from 47 to 0 in 2026Q1, from 51 to 9 in 2025Q4 and from 109 to 84 in 2025Q1. Rows read 10x or more below what was filed are a separate fix and stay at 53 in 2026Q1, 55 in 2025Q4 (53 before) and 347 in 2025Q1. The newest quarter, 2026Q3, already followed this rule. The run also removed 64 public holder files (7 by issuer, 57 by share class) that no stock page links to any more; none was shown on the site."
+  },
+  {
    "id": "2026-12-13-notice-filers-reported-by-other",
    "date": "2026-12-14",
    "kind": "correction",
