@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-16-misfiled-note-cusip-holders",
+   "date": "2026-12-16",
+   "kind": "correction",
+   "title": "Shares filed under a note's CUSIP at the stock's price now count as holdings: Nomura's Affirm and Formula One positions",
+   "body": "This corrects a missing holder. It is not a market move. Some 13F filers report a stock under the CUSIP of one of the company's notes. When such a line is priced like the stock, Copybook already reads it as the stock, but the holder pages still left it out because its filed title names a note. Nomura Holdings (CIK 0001163653) filed 14,255 Affirm shares in 2026Q3 under 00827BAD8, titled \"NOTE 0.750%12/1\", at $69.23 a share, the stock's price. Nomura now appears among Affirm's holders as trimmed from 159,619 shares, and Affirm's 2026Q3 net change by holders moves by -$10,063,441. Nomura's Liberty Media Formula One Series C (FWONK) line, filed under 531229AQ5, counts the same way (-$77,895). Only lines filed under a note-format CUSIP are read this way; a line whose title names a preferred and whose CUSIP is a share CUSIP still does not count, so First Trust's preferred securities ETF (FPE) is unchanged. A real note, priced as a note, never counts as a holding."
+  },
+  {
    "id": "2026-12-15-single-line-x1000",
    "date": "2026-12-15",
    "kind": "correction",
