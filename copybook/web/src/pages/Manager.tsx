@@ -18,7 +18,7 @@ import { aboutET, fridayAfter, loadCardSet, loadCards, loadExpected, loadRecap, 
 import { EdgarClosed } from '../components/EdgarClosed'
 import { TRIAL_DAYS, TRIAL_LINE } from '../config'
 import { track } from '../lib/track'
-import { loadFilers, loadIndex, type ReportingManager } from '../lib/data'
+import { live, loadFilers, loadIndex, type ReportingManager } from '../lib/data'
 import { investorTitle, recapTitle } from '../lib/titles.mjs'
 import { CuratedRedirect, displayName, pricingTo, useTitle, shortName, dateLabel, loadManager, money, pct, quarterLabel, secFilerUrl, shareClass, sharesFmt, splitApplied, splitRatio, useAsync, unreliable, flagNote, flagOf, heldLinesNote, misfiledNote, notFound, sectorOf, type Holding, type ManagerFile } from '../lib/data'
 
@@ -207,6 +207,7 @@ export function ManagerPage() {
       {f && <EdgarClosed className="mt-4" />}
       {f && status !== 'reported_by_other' && <FundNotice f={f} />}
       {f && status === 'reported_by_other' && <Provenance f={f} />}
+      {f && <EmptyWithCover slug={f.slug} />}
 
       {!handedOff && (
       <>
@@ -674,6 +675,28 @@ function fromQuarter(f: { quarter?: string; skipped_quarters?: { quarter: string
   if (n.length) return n[0]
   const [y, q] = shown.split('Q').map(Number)
   return q === 4 ? `${y + 1}Q1` : `${y}Q${q + 1}`
+}
+
+type CoverOnly = { slug: string; cik: string; quarter: string; accession: string; cover_entry_total: number; cover_value_total: number }
+
+/** Quarters a fund filed with an empty holdings table while its cover page declares holdings (status.json
+ *  empty_with_cover): what the cover says, one line each, nothing more. The page keeps its last real book. */
+function EmptyWithCover({ slug }: { slug: string }) {
+  const d = useAsync(() => fetch(live('status.json')).then((r) => (r.ok ? (r.json() as Promise<{ empty_with_cover?: CoverOnly[] }>) : null)).catch(() => null), [slug])
+  const rows = (d.data?.empty_with_cover ?? []).filter((x) => x.slug === slug).sort((a, b) => b.quarter.localeCompare(a.quarter))
+  if (!rows.length) return null
+  return (
+    <div className="mt-3 space-y-1 text-[13px] text-ink-2">
+      {rows.map((x) => (
+        <p key={x.accession}>
+          <a href={`https://www.sec.gov/Archives/edgar/data/${x.cik.replace(/^0+/, '')}/${x.accession.replace(/-/g, '')}/${x.accession}-index.html`} className="underline decoration-line-2 underline-offset-2 hover:text-ink">
+            {quarterLabel(x.quarter)} 13F
+          </a>
+          : the cover page declares {x.cover_entry_total.toLocaleString('en-US')} holdings worth {money(x.cover_value_total)}, but no holdings table was filed.
+        </p>
+      ))}
+    </div>
+  )
 }
 
 /** "plus 4 quarters of history (since Q4 2025)": this filer's own history_quarters, the history button's source. */
