@@ -592,7 +592,7 @@ def net_parity(per_quarter: dict[str, list[list]]) -> None:
                 elif v:
                     if r[0] not in titles:
                         titles[r[0]] = {linked(x.get("cusip")): x.get("title") for x in LATEST.get(r[0]) or []}
-                    s[3 if not_common(titles[r[0]].get(c), c) else 4] += v
+                    s[3 if not_common_line(titles[r[0]].get(c), c) else 4] += v
     net_parity_proof(sums, split)
     off = sorted(((code, net, round(sums.get(code, 0))) for code, (nq, net) in NETS.items()
                   if abs(net - sums.get(code, 0)) > max(1e6, 0.001 * abs(net))), key=lambda x: -abs(x[1] - x[2]))
@@ -963,12 +963,26 @@ def write_links(quarter: str | None) -> list[str]:
     return added
 
 
+def fund_cusip(cusip: str) -> bool:
+    """An ETF or fund share class by its own CUSIP: securities.json sector "Funds & ETFs", or its ticker on SEC's mutual
+    fund ticker list (MF_TICKERS, read by write_holders). Never by title or name words: a fund's preferred share
+    (Special Opportunities Fund 84741T401) is its own CUSIP and is not a fund unless that CUSIP is classed as one."""
+    s = SECS.get(cusip) or {}
+    return s.get("sector") == "Funds & ETFs" or (s.get("ticker") or "").upper() in MF_TICKERS - {""}
+
+
+def not_common_line(title: str | None, cusip: str) -> bool:
+    """parse.not_common, except an ETF or fund's own shares: PFF's line titled "PFD AND INCM SEC" is a holding of
+    PFF (lead, Dec 16: 2026Q3 3,053 such rows, $18.44B, were out of hl/)."""
+    return not_common(title, cusip) and not fund_cusip(cusip)
+
+
 def issuer_rows(rows: list[dict]):
     """(issuer6, row) for share lines a holder count can use: no options, notes, preferreds or mis-scaled lines."""
     for r in rows:
         c = linked(r.get("cusip"))
         if len(c) < 6 or c.startswith("000000") or r.get("put_call") or r.get("shares_type") == "PRN" \
-                or r.get("price_outlier") or r.get("suspect_duplicate") or not_common(r.get("title"), c):
+                or r.get("price_outlier") or r.get("suspect_duplicate") or not_common_line(r.get("title"), c):
             continue
         yield c[:6], r
 
@@ -1408,6 +1422,8 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
     quarter_dir (write_quarters): LATEST holds one quarter's books; only the every-holder files go there, with the
     same rows, counts and gates, and nothing public (hl/, hlc/, hlr/, index, holders_refused.json) is touched.
     Returns the issuers written, or -1 when a gate refused the quarter."""
+    if not MF_TICKERS:  # fund_cusip reads it for every line below
+        sec_mf_tickers()
     meta = {s["cik"]: s for s in shards}
     per: dict[str, dict[str, list]] = {}
     CLS.clear()
@@ -1440,7 +1456,7 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
             # $69.23). Any other merged line keeps the title rule, as every other holder of the code does (FPE "PFD SECS").
             misfiled_note = r.get("cusip_pair") == "merged_misfiled" and debt_cusip(r.get("filed_cusip"))
             if len(c) < 6 or c.startswith("000000") or r.get("put_call") or r.get("shares_type") == "PRN" \
-                    or (not_common(r.get("title"), c) and not misfiled_note):
+                    or (not_common_line(r.get("title"), c) and not misfiled_note):
                 continue  # preferreds and notes share the common stock's issuer code (BAC 060505682) but aren't its holders
             # A flagged line (build.hold) shows its reliable side only and no $ trade. unreliable "value" (BMO 2026Q3
             # TEVA at ~$4,005 a share): its shares and change stand (added +159,272), its value stays out of weights
@@ -1505,8 +1521,6 @@ def write_holders(shards: list[dict], types: dict, curated: dict, filers: dict, 
         book[cik] = EQUITY.get(cik) or sum(by_issuer.values())  # the SH book, as on stock pages
         top10[cik] = {k for k, v in sorted(by_issuer.items(), key=lambda kv: -kv[1])[:10] if v > 0}
         top10c[cik] = {k for k, v in sorted(by_cusip.items(), key=lambda kv: -kv[1])[:10] if v > 0}
-    if not MF_TICKERS:
-        sec_mf_tickers()
     FUNDS_NOW.clear()
     FUNDS_NOW.update(fund_codes())
     # Schema 6 (lead, Nov 19-20): issuers served per CUSIP from hlc/{cusip9}.json: funds (separate funds under one
