@@ -100,7 +100,10 @@ def key_shares(data: Path) -> dict:
 # bulk.backfill_late last checked a shard against: a refetched shard starts without it, a new stored quarter makes every
 # value stale, and the check runs under a time budget. N1 (Dec 11) had it on 75% of shards against 98% live, yet only
 # 14% matched the current set. bulk.py logs that share instead (reported, not gated).
-NOT_JUDGED = {("f", ".backfill_checked")}
+# events.json is a 30-day stream: which forms are in it changes as days roll out of it, and amendment_no is a Schedule
+# 13D/13G field (Form 4 has none). Dec 17 07:00Z: 333 events filed Nov 16, the 13F deadline, aged out at once and
+# amendment_no fell from 94% to 78% of the stream with no field lost.
+NOT_JUDGED = {("f", ".backfill_checked"), ("events.json", ".events[].amendment_no")}
 
 
 def lost_keys(ref: dict, new: dict) -> list[str]:

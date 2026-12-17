@@ -618,6 +618,22 @@ class MoveMathTest(unittest.TestCase):
         self.assertEqual(sorted(lost), ["stock_holders.json .stocks[].classes[].display_name 100% -> 0%",
                                         "stock_holders.json .stocks[].classes[].sector 100% -> 0%"])
 
+    def test_gate_does_not_judge_events_amendment_no_as_the_window_rolls(self):
+        """Dec 17 07:00Z: 333 Schedule 13G events filed Nov 16 left events.json's 30-day stream at once, and
+        amendment_no (a 13D/13G field) fell from 94% to 78% of the events. Not a loss; a display_name drop still blocks."""
+        import tempfile
+        from pathlib import Path
+        from ingest import gate
+        g13 = {"form": "SCHEDULE 13G", "amendment_no": 1, "display_name": "X"}
+        f4 = {"form": "4", "display_name": "X"}
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = Path(tmp) / "live", Path(tmp) / "new"
+            for d, events in ((live, [g13] * 47 + [f4] * 3), (new, [g13] * 8 + [{"form": "4"}] * 3)):
+                d.mkdir()
+                (d / "events.json").write_text(json.dumps({"window_days": 30, "events": events}))
+            lost = gate.lost_keys(gate.key_shares(live), gate.key_shares(new))
+        self.assertEqual(lost, ["events.json .events[].display_name 100% -> 73%"])
+
     def test_gate_refuses_a_history_row_that_lost_a_field(self):
         import tempfile
         from pathlib import Path
