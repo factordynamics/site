@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-17-divided-lines-held",
+   "date": "2026-12-17",
+   "kind": "correction",
+   "title": "A line Copybook divided by 1000 is now held at no value unless its new price matches other filers'",
+   "body": "This corrects values shown 1000 times too low. It is not a market move. When a 13F line reports more than $20,000 a share, Copybook reads its value as overstated by 1000 and divides it. Until now the divided line was served even when no other filer's price confirmed it. Bank of Montreal (CIK 0000927971) filed 12,554 Elbit Systems shares in 2026Q1 at $1,048,635,486; Copybook served the line at $1,048,635. Such a line is now held: it stays listed in the filer's book, but it carries no value or value change in holder pages, flows or totals. A divided line that then prices within half to twice other filers' price for the same CUSIP still counts as before."
+  },
+  {
    "id": "2026-12-16-misfiled-note-cusip-holders",
    "date": "2026-12-16",
    "kind": "correction",
