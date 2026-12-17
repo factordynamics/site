@@ -2153,7 +2153,8 @@ async function proxyApi(req: Request, env: Env, base: string, ctx?: { waitUntil(
       clearTimeout(timer);
       r = await Promise.race([sent, wait(HEADER_WAIT_MS - STALE_WAIT_MS)]);
     }
-    if (!r) return unavailable();
+    // An edge's own error page (Funnel, a dead tunnel's name) is not an answer from gene: our 503 JSON, like no answer.
+    if (!r || (r.status >= 500 && !(r.headers.get('content-type') ?? '').includes('json'))) return unavailable();
     const out = new Headers(r.headers);
     const loc = r.headers.get('location');
     if (loc) {

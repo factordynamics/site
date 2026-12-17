@@ -3754,6 +3754,9 @@ describe('copybook api', () => {
       if (path.startsWith('/v1/bulk/')) return new Response(null, { status: 302, headers: { location: 'https://r2.example/file.csv.gz?sig=1' } });
       if (path === '/old') return new Response(null, { status: 308, headers: { location: `${LIVE}/new?x=1` } });
       if (path === '/down') throw new Error('connect failed');
+      // An edge in front of the live host (Funnel, a dead tunnel's name) answering its own HTML error page; and gene's own JSON 503.
+      if (path === '/edge-down') return new Response('<html><body>502 Bad Gateway</body></html>', { status: 502, headers: { 'content-type': 'text/html' } });
+      if (path === '/gene-busy') return Response.json({ ok: false, code: 'gene_busy', error: 'from gene' }, { status: 503, headers: { 'retry-after': '7' } });
       if (path.startsWith('/health')) return Response.json({ ok: true, this_host: 'gene', by_kind: { real: 2 }, proxied: false, api_host: 'gene', api_build: 'gene00000001' }, { headers: { 'content-length': '999' } });
       return Response.json({ ok: true, path }, { headers: { 'x-ratelimit-remaining': '59' } });
     });
@@ -3790,6 +3793,13 @@ describe('copybook api', () => {
     // The live host unreachable: 503 with Retry-After, not a redirect.
     const down = await at('/v1/down'.replace('/v1', ''));
     expect([down.status, down.headers.get('retry-after'), down.headers.get('location')]).toEqual([503, '30', null]);
+    // An edge's HTML 5xx page reaches the member as our 503 JSON, with Retry-After and CORS (not a bare page the browser
+    // reports as a failed request); gene's own JSON 5xx passes through unchanged.
+    const site = { headers: { origin: 'https://copybook.factordynamics.com', 'cf-connecting-ip': '203.0.113.7' } };
+    const edge = await at('/edge-down', site);
+    expect([edge.status, edge.headers.get('retry-after'), edge.headers.get('access-control-allow-origin'), await edge.json()]).toEqual([503, '30', 'https://copybook.factordynamics.com', { ok: false, code: 'unavailable', error: 'Temporarily unavailable. Try again in a minute.' }]);
+    const busy = await at('/gene-busy', site);
+    expect([busy.status, busy.headers.get('retry-after'), await busy.json()]).toEqual([503, '7', { ok: false, code: 'gene_busy', error: 'from gene' }]);
     // On the live host, the Worker's signed client IP counts for rate limits; a forged one is dropped.
     const proof = seen.find((x) => x.url.endsWith('/v1/me'))!.proxy!;
     expect(proof.split(' ')[0]).toBe('203.0.113.7');
