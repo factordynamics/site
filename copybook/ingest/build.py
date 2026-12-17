@@ -1874,6 +1874,43 @@ def baseline(m: dict, i: int) -> dict | None:
     return prev  # quarters two filers both filed are already combined (ingest, share_reporter_books)
 
 
+def filed_cover(cik: str, accession: str) -> dict | None:
+    """A filing's cover page (entry_total, value_total in dollars, confidential_omitted), cached in amendments.json
+    once read; None when EDGAR could not be read (the next run retries)."""
+    global _AMEND
+    if _AMEND is None:
+        _AMEND = json.loads(AMEND_PATH.read_text()) if AMEND_PATH.exists() else {}
+    cur = _AMEND.get(accession)
+    if not isinstance(cur, dict) or "entry_total" not in cur:
+        try:
+            cur = (cur if isinstance(cur, dict) else {}) | amendment_cover(cik, accession)
+        except Exception:  # noqa: BLE001
+            return None
+        _AMEND[accession] = cur
+        AMEND_PATH.write_text(json.dumps(dict(sorted(_AMEND.items())), separators=(",", ":")) + "\n")
+    n, v = cur.get("entry_total"), cur.get("value_total")
+    # Cover totals are as filed (dollars from 2023; a cover over $10T is in thousands, as some older filers report).
+    return cur | {"value_total": v * 1000 if v and v < 1e7 and n and n > 100 else v}
+
+
+def empty_covers(managers: list[dict]) -> list[dict]:
+    """Quarters filed with an empty information table whose cover declares holdings (Norges Bank 2026Q3
+    0001374170-26-000090: 1,490 entries, $1,011,453,007,122, isConfidentialOmitted): what the cover says, as filed."""
+    out = []
+    for m in managers:
+        for s in m.get("skipped_quarters") or []:
+            if s.get("reason") != "empty" or not s.get("accession"):
+                continue
+            cover = filed_cover(str(m["cik"]), s["accession"])
+            # entries and a value: Two Sigma's 2026Q3 placeholder cover declares 1 entry at $0, which is no holdings
+            if cover and (cover.get("entry_total") or 0) > 0 and (cover.get("value_total") or 0) > 0:
+                out.append({"slug": m["slug"], "manager": m["manager"], "cik": m["cik"], "quarter": s["quarter"],
+                            "accession": s["accession"], "filing_date": s.get("filing_date"),
+                            "cover_entry_total": cover["entry_total"], "cover_value_total": cover.get("value_total"),
+                            "confidential_omitted": bool(cover.get("confidential_omitted"))})
+    return sorted(out, key=lambda e: (e["slug"], e["quarter"]))
+
+
 def prior_note(m: dict, i: int) -> dict:
     """Why history[i] has no prior book, when the quarter before was filed but empty: {prev_quarter_status,
     prev_quarter_accession, prev_quarter_note (the cover's totals)}. confidential_omitted when its cover says isConfidentialOmitted (Norges Bank 2026Q1
@@ -1897,21 +1934,11 @@ def prior_note(m: dict, i: int) -> dict:
         gap = {"accession": base["accession"]} if base else None
     if not gap or not gap.get("accession"):
         return {}
-    global _AMEND
-    if _AMEND is None:
-        _AMEND = json.loads(AMEND_PATH.read_text()) if AMEND_PATH.exists() else {}
-    cur = _AMEND.get(gap["accession"])
-    if not isinstance(cur, dict) or "entry_total" not in cur:
-        try:
-            cur = (cur if isinstance(cur, dict) else {}) | amendment_cover(str(m["cik"]), gap["accession"])
-        except Exception:  # noqa: BLE001 - the note is optional; the next run retries
-            return {}
-        _AMEND[gap["accession"]] = cur
-        AMEND_PATH.write_text(json.dumps(dict(sorted(_AMEND.items())), separators=(",", ":")) + "\n")
+    cur = filed_cover(str(m["cik"]), gap["accession"])
+    if cur is None:  # the note is optional; the next run retries
+        return {}
     secret = bool(cur.get("confidential_omitted"))
     n, v = cur.get("entry_total"), cur.get("value_total")
-    # Cover totals are as filed (dollars from 2023; a cover over $10T is in thousands, as some older filers report).
-    v = v * 1000 if v and v < 1e7 and n and n > 100 else v
     told = f"reported {n:,} entries, ${v / 1e9:,.1f}B" if n and v else "reported holdings on its cover"
     return {"prev_quarter_status": "confidential_omitted" if secret else "empty",
             "prev_quarter_accession": gap["accession"],
@@ -2249,6 +2276,7 @@ def write_status(payload: dict) -> None:
         "counts": counts,
         "flagged": flagged,
         "failed": failed,
+        "empty_with_cover": empty_covers(ok),
     }, ("generated_at",), indent=1)
     behind = sum(1 for f in flagged if f["status"] in ("stale", "empty_latest", "unreadable_latest", "notice_pending"))
     if behind or failed:

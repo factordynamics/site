@@ -1864,6 +1864,38 @@ class StableStampsTest(unittest.TestCase):
         self.assertIn(b'"generated_at": "2026-12-05T11:00:00Z"', changed[0])  # status.json: the failed fund
         self.assertIn(b'"generated_at": "2026-12-05T07:00:00Z"', changed[1])  # alerts.json: nothing new for it
 
+    def test_status_names_what_an_empty_quarter_s_cover_declares(self):
+        """Norges Bank's 2026Q3 13F-HR 0001374170-26-000090 has a placeholder table, but its cover declares 1,490
+        entries, $1,011,453,007,122 and confidential treatment: status.json says so, as filed. A cover with no
+        entries (Thomas Bancroft) or one $0 placeholder entry (Two Sigma) is left out, and a cover in thousands is read in
+        dollars."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        def fund(slug, *skipped):
+            return {"ok": True, "slug": slug, "manager": slug.title(), "cik": "1", "status": "empty_latest",
+                    "status_note": "", "quarter": "2026Q2", "report_date": "2026-06-30",
+                    "skipped_quarters": [{"quarter": q, "accession": a, "reason": r, "filing_date": "2026-11-13"}
+                                         for q, a, r in skipped]}
+        covers = {"NB3": {"entry_total": 1490, "value_total": 1_011_453_007_122.0, "confidential_omitted": True},
+                  "NB1": {"entry_total": 1507, "value_total": 864_690_921_985.0, "confidential_omitted": True},
+                  "TS": {"entry_total": 1, "value_total": 0.0, "confidential_omitted": False},
+                  "TB": {"entry_total": 0, "value_total": 0.0, "confidential_omitted": False},
+                  "OLD": {"entry_total": 120, "value_total": 2_500_000.0, "confidential_omitted": False}}
+        managers = [fund("norges-bank", ("2026Q3", "NB3", "empty"), ("2026Q1", "NB1", "empty")),
+                    fund("two-sigma", ("2026Q3", "TS", "empty"), ("2026Q2", "NT", "notice")),
+                    fund("thomas-bancroft", ("2026Q1", "TB", "empty")), fund("older", ("2016Q1", "OLD", "empty"))]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build, "DATA", Path(tmp)), \
+                mock.patch.object(build, "_AMEND", covers):
+            build.write_status(self.payload(managers=managers))
+            got = json.loads((Path(tmp) / "status.json").read_text())["empty_with_cover"]
+        self.assertEqual([(e["slug"], e["quarter"], e["cover_entry_total"], e["cover_value_total"], e["confidential_omitted"])
+                          for e in got],
+                         [("norges-bank", "2026Q1", 1507, 864_690_921_985.0, True),
+                          ("norges-bank", "2026Q3", 1490, 1_011_453_007_122.0, True),
+                          ("older", "2016Q1", 120, 2_500_000_000.0, False)])
+        self.assertEqual((got[1]["accession"], got[1]["filing_date"]), ("NB3", "2026-11-13"))
+
     def test_splits_json(self):
         import tempfile
         from pathlib import Path
