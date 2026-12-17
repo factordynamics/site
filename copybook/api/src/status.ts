@@ -379,11 +379,40 @@ export async function runStatus(env: Env, now: number, probe: Promise<Awaited<Re
   const raw = await env.HIST.get(PROBE);
   const s = recordProbe(raw ? (JSON.parse(await new Response(raw.body).text()) as ProbeState) : { hours: {}, restarts: [] }, now, await probe);
   await env.HIST.put(PROBE, JSON.stringify(s));
-  if (!publish || !env.CF_API_TOKEN || !env.CF_ACCOUNT_ID || !env.PUBLIC_BUCKET) return s.last?.ok ? 'probe ok' : 'probe failed';
+  const alert = await geneDownAlert(env, now, s).catch((err) => `gene alert error: ${err}`);
+  const tail = alert ? `; ${alert}` : '';
+  if (!publish || !env.CF_API_TOKEN || !env.CF_ACCOUNT_ID || !env.PUBLIC_BUCKET) return `${s.last?.ok ? 'probe ok' : 'probe failed'}${tail}`;
   const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/r2/buckets/${env.PUBLIC_BUCKET}/objects/status.json`, {
     method: 'PUT',
     headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, 'content-type': 'application/json', 'cache-control': 'public, max-age=10' },
     body: JSON.stringify(await buildStatus(env, now, s)),
   });
-  return `${s.last?.ok ? 'probe ok' : 'probe failed'}; status.json ${res.ok ? 'written' : `error ${res.status}`}`;
+  return `${s.last?.ok ? 'probe ok' : 'probe failed'}; status.json ${res.ok ? 'written' : `error ${res.status}`}${tail}`;
+}
+
+/** The KV flag of the gene-down email: the outage's gene_down_since, set once its email went; cleared by the recovery email. */
+export const GENE_ALERT = 'status:gene-down-alert';
+const GENE_ALERT_AFTER_MS = 5 * 60_000;
+/**
+ * gene down 5 minutes (gene_down_since: 3 bad checks in a row, from the first): one email to CONTACT_EMAIL through this
+ * Worker's own Resend key, and one more when gene answers again. Cloudflare's cron only, so it works with gene and its
+ * uplink gone. The flag is written before the send, so a run killed mid-send never mails twice.
+ */
+export async function geneDownAlert(env: Env, now: number, s: ProbeState): Promise<string | null> {
+  const flag = await env.DB.get(GENE_ALERT);
+  const since = s.gene_down_since ?? null;
+  const to = env.CONTACT_EMAIL ?? 'hello@factordynamics.com';
+  if (since && !flag && now - Date.parse(since) >= GENE_ALERT_AFTER_MS) {
+    await env.DB.put(GENE_ALERT, since);
+    const mins = Math.round((now - Date.parse(since)) / 60_000);
+    await (await import('./email')).sendMail(env, [{ to, subject: `Copybook: gene's API down for ${mins} minutes (since ${since})`, text: `Cloudflare's status probe has had no answer from gene's API since ${since} (${mins} minutes). The minute poll and alert emails run on Cloudflare and keep going. After 2 minutes of both of gene's front doors failing, members are moved to the Worker automatically (follows can't change there).\n\nOne more email comes when gene answers again.\n` }], { tier: 'account' });
+    return 'gene down email sent';
+  }
+  if (!since && flag) {
+    await env.DB.delete(GENE_ALERT);
+    const mins = Math.round((now - Date.parse(flag)) / 60_000);
+    await (await import('./email')).sendMail(env, [{ to, subject: `Copybook: gene's API is back (down about ${mins} minutes)`, text: `Cloudflare's status probe got an answer from gene's API at ${iso(now)}. It was down from ${flag}, about ${mins} minutes.\n` }], { tier: 'account' });
+    return 'gene recovered email sent';
+  }
+  return null;
 }

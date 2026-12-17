@@ -1395,6 +1395,31 @@ describe('copybook api', () => {
     expect(await runScheduled(env, t0, SLOW_CRON)).toEqual({ skipped: "the 5-minute trigger is Cloudflare's; gene's minute runs everything" });
   });
 
+  it("gene down 5 minutes: one email to hello@ from Cloudflare's probe, one on recovery, never twice per outage; a blip sends nothing", async () => {
+    const { runStatus } = await import('../src/status');
+    const t0 = Date.parse('2026-12-17T22:18:00Z');
+    const at = (m: number, p: object) => runStatus(env, t0 + m * 60_000, Promise.resolve(p as never), false);
+    const gene = { ok: true, ms: 50, up_since: '2026-12-11T00:03:53Z', build: 'a0c9eb5', host: 'gene' };
+    const worker = { ok: true, ms: 40, up_since: '2026-12-17T22:20:30Z', build: 'a0c9eb5', host: 'cloudflare' };
+    const down = { ok: false, ms: 10_000, up_since: null, build: null };
+    const mails = () => sent.filter((m) => /gene's API/.test(m.subject)).map((m) => [m.to.join(), m.subject]);
+    await at(0, gene);
+    // Down from 22:19 (two failed checks, then the Worker answering as the failover): flagged at the third, mailed at 5 minutes.
+    for (const [m, p] of [[1, down], [2, down], [3, worker], [4, worker], [5, worker]] as const) expect(await at(m, p)).toBe(p.ok ? 'probe ok' : 'probe failed');
+    expect(mails()).toEqual([]);
+    expect(await at(6, worker)).toBe('probe ok; gene down email sent');
+    for (const m of [7, 8]) expect(await at(m, down)).toBe('probe failed');
+    expect(await at(9, gene)).toBe('probe ok; gene recovered email sent');
+    expect(await at(10, gene)).toBe('probe ok');
+    // A 2-minute blip never reaches 5 minutes (nor even the 3-check flag): nothing more.
+    for (const [m, p] of [[11, down], [12, down], [13, gene], [14, gene]] as const) await at(m, p);
+    expect(mails()).toEqual([
+      ['hello@example.com', "Copybook: gene's API down for 5 minutes (since 2026-12-17T22:19:00Z)"],
+      ['hello@example.com', "Copybook: gene's API is back (down about 8 minutes)"],
+    ]);
+    expect(await env.DB.get('status:gene-down-alert')).toBeNull();
+  });
+
   it('SEC 429 backoff: company reads pause 2 minutes, a second 429 doubles the pause, 10 clean minutes end it; the feed is read every minute', async () => {
     const { runScheduled } = await import('../src/alerts');
     const base = globalThis.fetch;
