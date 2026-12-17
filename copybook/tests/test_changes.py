@@ -432,6 +432,59 @@ class PerClassFilesTest(unittest.TestCase):
                     g.clear()
                     g.update(v)
 
+    def test_an_etf_s_own_shares_count_whatever_their_title_and_preferreds_stay_out(self):
+        # Lead, Dec 16-17: not_common's title rule dropped 2026Q3 ETF lines (PFF "PFD AND INCM SEC", 3,053 rows, $18.44B).
+        # An ETF or fund is known by its own CUSIP: securities.json sector "Funds & ETFs" (PFF) or a ticker on SEC's
+        # mutual fund list (VRP, Unclassified in securities.json). Trust and REIT preferreds stay out (Pebblebrook
+        # 70509V704 Real Estate, El Paso Energy Cap Tr 283678209), and so does a closed-end fund's own preferred
+        # (Special Opportunities Fund 84741T401) even with the fund's common classed as a fund: the CUSIP decides.
+        import tempfile
+        from pathlib import Path as P
+        from ingest import moves
+        line = lambda cusip, t, title, issuer, sh, v: {
+            "cusip": cusip, "ticker": t, "title": title, "issuer": issuer, "put_call": None, "shares_type": "SH",
+            "shares": sh, "prev_shares": 0, "value": v, "prev_value": 0, "change": "new", "value_delta": v,
+            "value_delta_basis": "trade"}
+        secs = {"464288687": {"ticker": "PFF", "sector": "Funds & ETFs"},
+                "46138G870": {"ticker": "VRP", "sector": "Unclassified"},
+                "70509V704": {"ticker": None, "sector": "Real Estate"},
+                "283678209": {"ticker": None, "sector": "Unclassified"},
+                "84741T104": {"ticker": None, "sector": "Funds & ETFs"},
+                "84741T401": {"ticker": None, "sector": "Unclassified"}}
+        books = {"0000000001": [line("464288687", "PFF", "PFD AND INCM SEC", "ISHARES TR", 1000, 31000),
+                                line("46138G870", "VRP", "VAR RATE PFD", "INVESCO EXCH TRADED FD TR II", 500, 12000),
+                                line("70509V704", None, "6.3 CUM PFD SR F", "PEBBLEBROOK HOTEL TR", 300, 6000),
+                                line("283678209", None, "PFD CV TR SEC", "EL PASO ENERGY CAP TR I", 200, 9000),
+                                line("84741T401", None, "2.75% CNV PFD C", "SPECIAL OPPORTUNITIES FD INC", 100, 2400)],
+                 "0000000002": [line("84741T104", None, "COM", "SPECIAL OPPORTUNITIES FD INC", 400, 6000)]}
+        saved = (moves.DATA, dict(moves.LATEST), dict(moves.PERIOD), dict(moves.FILING), set(moves.MF_TICKERS),
+                 dict(moves.SECS))
+        with tempfile.TemporaryDirectory() as d:
+            moves.DATA = P(d)
+            try:
+                moves.MF_TICKERS.clear()
+                moves.MF_TICKERS.add("VRP")
+                moves.SECS.clear()
+                moves.SECS.update(secs)
+                moves.LATEST.clear()
+                moves.LATEST.update(books)
+                moves.PERIOD.update({c: "2026Q3" for c in books})
+                shards = [{"cik": c, "name": c, "quarter": "2026Q3", "accession": "x", "filing_date": "2026-11-16"}
+                          for c in books]
+                moves.write_holders(shards, {}, {}, {})
+                hl = lambda code: json.loads((P(d) / "hlf" / f"{code}.json").read_text())
+                self.assertEqual((hl("464288")["counts"]["holders"], hl("464288")["counts"]["net"]), (1, 31000))
+                self.assertEqual(hl("46138G")["counts"]["holders"], 1)
+                self.assertFalse((P(d) / "hlf" / "70509V.json").exists())
+                self.assertFalse((P(d) / "hlf" / "283678.json").exists())
+                self.assertEqual([dict(zip(hl("84741T")["columns"], r))["cik"] for r in hl("84741T")["rows"]],
+                                 ["0000000002"])
+            finally:
+                moves.DATA = saved[0]
+                for g, v in zip((moves.LATEST, moves.PERIOD, moves.FILING, moves.MF_TICKERS, moves.SECS), saved[1:]):
+                    g.clear()
+                    g.update(v)
+
 
 if __name__ == "__main__":
     unittest.main()
