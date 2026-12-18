@@ -973,8 +973,10 @@ def fund_cusip(cusip: str) -> bool:
 
 def not_common_line(title: str | None, cusip: str) -> bool:
     """parse.not_common, except an ETF or fund's own shares: PFF's line titled "PFD AND INCM SEC" is a holding of
-    PFF (lead, Dec 16: 2026Q3 3,053 such rows, $18.44B, were out of hl/)."""
-    return not_common(title, cusip) and not fund_cusip(cusip)
+    PFF (lead, Dec 16: 2026Q3 3,053 such rows, $18.44B, were out of hl/). A debt-format CUSIP stays out even when
+    securities.json classes it as a fund (rehearsal Dec 17: 46435GAA0, 46435UAA9 and WisdomTree's 97717PAK0 note,
+    891 lines, $4.81B, entered hl/ with no changes/ rows, as changes/ never carries a debt CUSIP)."""
+    return not_common(title, cusip) and (debt_cusip(cusip) or not fund_cusip(cusip))
 
 
 def issuer_rows(rows: list[dict]):
