@@ -31,8 +31,8 @@ from ingest.datasets import prev_quarter
 from ingest.enrich import enrich_doc
 from ingest.filer_types import signature
 from ingest.bulk import FB_COLUMNS
-from ingest.parse import (ABOVE_20K, DOLLARS_FROM, consensus_prices, cusip_check_ok, debt_cusip, dollars_as_filed,
-                          not_common, thousands_as_filed, unit_verdict)
+from ingest.parse import (_ADR, _DEP_PREFERRED, ABOVE_20K, DOLLARS_FROM, consensus_prices, cusip_check_ok, debt_cusip,
+                          dollars_as_filed, not_common, thousands_as_filed, unit_verdict)
 
 WEB = Path(os.environ.get("COPYBOOK_WEB_DIR") or (ROOT / "web"))
 DATA = WEB / "data"
@@ -971,12 +971,23 @@ def fund_cusip(cusip: str) -> bool:
     return s.get("sector") == "Funds & ETFs" or (s.get("ticker") or "").upper() in MF_TICKERS - {""}
 
 
+# A title no fund's own shares carry: a coupon note, a warrant or a depositary preferred. A fund CUSIP under one of
+# these is a misfile (GLDM 98149E303 "NOTE 3.250% 7/0", SMIN 46429B614 "*W EXP 03/02/202", SPCX 84615Q103 "SUPER
+# MICRO COMPUTER INC 7 DEP CM SR A"). WT alone is not a warrant: QQQE, RSP and ROE file "EQ WT" for equal weight.
+MISFILED_FUND_TITLE = re.compile(r"\bNOTES?\b.*\d%|\d%.*\bNOTES?\b|\*W\b|\bW EXP\b|\bWARRANTS?\b")
+
+
 def not_common_line(title: str | None, cusip: str) -> bool:
     """parse.not_common, except an ETF or fund's own shares: PFF's line titled "PFD AND INCM SEC" is a holding of
     PFF (lead, Dec 16: 2026Q3 3,053 such rows, $18.44B, were out of hl/). A debt-format CUSIP stays out even when
     securities.json classes it as a fund (rehearsal Dec 17: 46435GAA0, 46435UAA9 and WisdomTree's 97717PAK0 note,
-    891 lines, $4.81B, entered hl/ with no changes/ rows, as changes/ never carries a debt CUSIP)."""
-    return not_common(title, cusip) and (debt_cusip(cusip) or not fund_cusip(cusip))
+    891 lines, $4.81B, entered hl/ with no changes/ rows, as changes/ never carries a debt CUSIP), and so does a fund
+    CUSIP filed with a note, warrant or depositary preferred title (lead, Dec 26: MISFILED_FUND_TITLE)."""
+    if not not_common(title, cusip):
+        return False
+    t = (title or "").upper()
+    misfiled = bool(MISFILED_FUND_TITLE.search(t) or (_DEP_PREFERRED.search(t) and not _ADR.search(t)))
+    return debt_cusip(cusip) or misfiled or not fund_cusip(cusip)
 
 
 def issuer_rows(rows: list[dict]):

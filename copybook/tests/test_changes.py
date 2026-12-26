@@ -438,7 +438,9 @@ class PerClassFilesTest(unittest.TestCase):
         # mutual fund list (VRP, Unclassified in securities.json). Trust and REIT preferreds stay out (Pebblebrook
         # 70509V704 Real Estate, El Paso Energy Cap Tr 283678209), and so does a closed-end fund's own preferred
         # (Special Opportunities Fund 84741T401) even with the fund's common classed as a fund: the CUSIP decides. A
-        # debt-format CUSIP securities.json classes as a fund (WisdomTree's 97717PAK0 note) is never a holder row.
+        # debt-format CUSIP securities.json classes as a fund (WisdomTree's 97717PAK0 note) is never a holder row. Nor is
+        # a fund CUSIP under a coupon note, warrant or depositary preferred title (lead, Dec 26: GLDM "NOTE 3.250% 7/0",
+        # SMIN "*W EXP", SPCX "... 7 DEP CM SR A"), while QQQE's "EQ WT" (equal weight) and a % fund title still count.
         import tempfile
         from pathlib import Path as P
         from ingest import moves
@@ -452,13 +454,24 @@ class PerClassFilesTest(unittest.TestCase):
                 "283678209": {"ticker": None, "sector": "Unclassified"},
                 "84741T104": {"ticker": None, "sector": "Funds & ETFs"},
                 "84741T401": {"ticker": None, "sector": "Unclassified"},
-                "97717PAK0": {"ticker": None, "sector": "Funds & ETFs"}}
+                "97717PAK0": {"ticker": None, "sector": "Funds & ETFs"},
+                "98149E303": {"ticker": "GLDM", "sector": "Funds & ETFs"},
+                "46429B614": {"ticker": "SMIN", "sector": "Funds & ETFs"},
+                "84615Q103": {"ticker": "SPCX", "sector": "Funds & ETFs"},
+                "25459Y207": {"ticker": "QQQE", "sector": "Funds & ETFs"},
+                "316069384": {"ticker": "FIKWX", "sector": "Unclassified"}}
         books = {"0000000001": [line("464288687", "PFF", "PFD AND INCM SEC", "ISHARES TR", 1000, 31000),
                                 line("46138G870", "VRP", "VAR RATE PFD", "INVESCO EXCH TRADED FD TR II", 500, 12000),
                                 line("70509V704", None, "6.3 CUM PFD SR F", "PEBBLEBROOK HOTEL TR", 300, 6000),
                                 line("283678209", None, "PFD CV TR SEC", "EL PASO ENERGY CAP TR I", 200, 9000),
                                 line("84741T401", None, "2.75% CNV PFD C", "SPECIAL OPPORTUNITIES FD INC", 100, 2400),
-                                line("97717PAK0", None, "NOTE 4.625% 8/1", "WISDOMTREE INC", 5000, 7252500)],
+                                line("97717PAK0", None, "NOTE 4.625% 8/1", "WISDOMTREE INC", 5000, 7252500),
+                                line("98149E303", "GLDM", "NOTE 3.250% 7/0", "WORLD GOLD TR", 3000, 227567),
+                                line("46429B614", "SMIN", "*W EXP 03/02/202", "ISHARES TR", 10, 1032),
+                                line("84615Q103", "SPCX", "SUPER MICRO COMPUTER INC 7 DEP CM SR A WI ADDED",
+                                     "SUPER MICRO COMPUTER INC", 20, 2112),
+                                line("25459Y207", "QQQE", "NASDAQ 100 EQ WT", "DIREXION SHS ETF TR", 700, 70000),
+                                line("316069384", "FIKWX", "ADV ASET 30% Z", "FIDELITY CHARLES STR TR", 90, 1800)],
                  "0000000002": [line("84741T104", None, "COM", "SPECIAL OPPORTUNITIES FD INC", 400, 6000)]}
         saved = (moves.DATA, dict(moves.LATEST), dict(moves.PERIOD), dict(moves.FILING), set(moves.MF_TICKERS),
                  dict(moves.SECS))
@@ -466,7 +479,7 @@ class PerClassFilesTest(unittest.TestCase):
             moves.DATA = P(d)
             try:
                 moves.MF_TICKERS.clear()
-                moves.MF_TICKERS.add("VRP")
+                moves.MF_TICKERS.update({"VRP", "FIKWX"})
                 moves.SECS.clear()
                 moves.SECS.update(secs)
                 moves.LATEST.clear()
@@ -481,6 +494,10 @@ class PerClassFilesTest(unittest.TestCase):
                 self.assertFalse((P(d) / "hlf" / "70509V.json").exists())
                 self.assertFalse((P(d) / "hlf" / "283678.json").exists())
                 self.assertFalse((P(d) / "hlf" / "97717P.json").exists())  # a debt CUSIP, even one classed as a fund
+                for misfile in ("98149E", "46429B", "84615Q"):
+                    self.assertFalse((P(d) / "hlf" / f"{misfile}.json").exists(), misfile)
+                self.assertEqual((hl("25459Y")["counts"]["holders"], hl("25459Y")["counts"]["net"]), (1, 70000))
+                self.assertEqual((hl("316069")["counts"]["holders"], hl("316069")["counts"]["net"]), (1, 1800))
                 self.assertEqual([dict(zip(hl("84741T")["columns"], r))["cik"] for r in hl("84741T")["rows"]],
                                  ["0000000002"])
             finally:
