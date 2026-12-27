@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-27-fund-shares-in-holders",
+   "date": "2026-12-27",
+   "kind": "methodology",
+   "title": "An ETF or fund's own shares now count in its holder pages whatever the filer's title says",
+   "body": "This adds holders that were missing. It is not a market move. Copybook kept preferred stock, notes, warrants and rights out of a company's common-stock holder pages by the 13F title, so a filer's line in a preferred-income ETF titled \"PFD AND INCM SEC\" was left out of that ETF's holders. A share-class CUSIP that SEC's fund list or Copybook's securities list names as a fund or ETF now counts in its holder pages whatever its title. In the 2026Q3 build this added 1,126 holder rows across 31 funds, $19.42B in total; the largest are HYG (+$4.61B), First Trust Preferred Securities and Income FPE (95 to 513 holders, +$3.81B), SPMO, QQQM, USMC, FTLS and PAVE. Three exceptions stay out. A debt-format CUSIP (a letter in characters 7-8) is never a holder row, even when it is listed as a fund. A fund CUSIP filed with a coupon note, warrant or depositary preferred title is read as a misfile: World Gold Trust GLDM 98149E303 \"NOTE 3.250% 7/0\" ($227.6M), SpaceX 84615Q103 under a Super Micro Computer depositary preferred title ($2.1M), First Trust FMF 33739G103 \"DEP CONV PFD A\" ($33,446) and iShares SMIN 46429B614 \"*W EXP\" ($1,032). A closed-end fund's own preferred keeps its own CUSIP and stays out unless that CUSIP is listed as a fund. Known gap: Zacks Preferred Income PRIZ 98888G865 is on neither list, so its 7 lines ($1.92M) still stay out."
+  },
+  {
    "id": "2026-12-17-divided-lines-held",
    "date": "2026-12-17",
    "kind": "correction",
