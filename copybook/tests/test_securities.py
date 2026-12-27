@@ -1,6 +1,6 @@
 import unittest
 
-from ingest.securities import clean_name, sic_sector, uncut
+from ingest.securities import clean_name, load_overrides, sic_sector, uncut
 
 
 class SecuritiesTest(unittest.TestCase):
@@ -28,6 +28,14 @@ class SecuritiesTest(unittest.TestCase):
         self.assertEqual(sic_sector(6311), "Financials")
         self.assertEqual(sic_sector(2834), "Health Care")
         self.assertIsNone(sic_sector(0))
+
+    def test_tickers_lost_to_sec_renames_are_pinned(self):
+        # Full run Dec 27: SEC's ticker file renamed Sysco ("Sysco Holdings Corp") and Accendra Health, so the name
+        # match dropped the tickers of Cairn's Sysco line 009810862 and of 04609E107, and their hl/ files went unbuilt.
+        # A by_cusip ticker wins over FIGI and the name match; the name and sector still come from SEC's entry.
+        by_cusip = load_overrides()["by_cusip"]
+        self.assertEqual(by_cusip["009810862"], {"ticker": "SYY"})
+        self.assertEqual(by_cusip["04609E107"], {"ticker": "ACCH"})
 
 
 if __name__ == "__main__":

@@ -150,6 +150,12 @@
    "ticker": "KVUE",
    "name": "Kenvue",
    "sector": "Consumer Staples"
+  },
+  "009810862": {
+   "ticker": "SYY"
+  },
+  "04609E107": {
+   "ticker": "ACCH"
   }
  },
  "by_ticker": {
