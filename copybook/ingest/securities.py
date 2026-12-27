@@ -106,7 +106,9 @@ SUFFIX = re.compile(
     r"S\.?P\.?A|SPA|OYJ|A/S|AS|TR|TRUST CO)\.?)+$",
     re.I,
 )
-STATE = re.compile(r"\s*/[A-Z.]{1,4}/?\s*$")
+# A state of incorporation after the name: EDGAR's "/DE/", or the backslash forms SEC's ticker file also uses ("US BANCORP
+# \\DE\\", "GLADSTONE INVESTMENT CORPORATION\\DE", "California BanCorp \\ CA"; Dec 27: 16 display names kept them).
+STATE = re.compile(r"\s*(/[A-Z.]{1,4}/?|\\\s*[A-Z.]{1,4}\\?)\s*$")
 SMALL = {"of", "and", "the", "for", "in", "on", "at", "a", "an", "&"}
 UPPER = {
     "AT&T", "IBM", "KKR", "LHX", "RBC", "TD", "BMO", "CIBC", "MSC", "IAC", "AMC", "CVR", "AMD", "UBS", "HSBC", "BP", "ASML", "SAP", "TSMC", "KLA", "NXP", "UPS", "CVS", "HCA", "AES",

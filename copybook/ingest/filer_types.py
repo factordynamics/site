@@ -282,9 +282,16 @@ CASED = {"INC": "Inc.", "LTD": "Ltd", "CO": "Co.", "CORP": "Corp.", "GMBH": "Gmb
          "PTE": "Pte", "SARL": "S.à r.l.", "L.P.": "L.P.", "L.L.C.": "L.L.C.", "N.A.": "N.A.", "S.A.": "S.A."}
 
 
+# A state or form tag after a filer's name: EDGAR's "/DE/" or "/ADV", or a backslash form ("DEUTSCHE BANK AG\\",
+# "CAPITAL FINANCIAL GROUP INC\\CO\\ /ADV", "PW ADVISORS, LLC \\ FL"); Dec 27: 12 filer display names kept one.
+NAME_TAIL = re.compile(r"\s*(?:/[A-Z]{2,4}/?|\\\s*[A-Z]{2,4}\\?|\\)\s*$")
+
+
 def display_name(name: str) -> str:
     """'GUARDCAP ASSET MANAGEMENT LTD' -> 'GuardCap Asset Management Ltd'; names with lower case stay as filed."""
-    name = re.sub(r"\s*/[A-Z]{2,4}/?\s*$", "", (name or "").strip())
+    name, prev = (name or "").strip(), None
+    while prev != name:
+        prev, name = name, NAME_TAIL.sub("", name)
     if not name or re.search(r"[a-z]", name):
         return name
     out = []

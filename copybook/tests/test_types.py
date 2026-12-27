@@ -18,6 +18,16 @@ def adviser(raum, hedge, private_gav, counts=None, individuals=0.0, inv_cos=0.0,
 
 
 class AdviserRuleTests(unittest.TestCase):
+    def test_display_names_drop_backslash_state_tags(self):
+        # Dec 27: 12 filers showed EDGAR's backslash forms ("Deutsche Bank Ag\\", "PW Advisors, LLC \\ FL").
+        from ingest.filer_types import display_name
+        self.assertEqual(display_name("DEUTSCHE BANK AG\\"), "Deutsche Bank AG")
+        self.assertEqual(display_name("CAPITAL FINANCIAL GROUP INC\\CO\\ /ADV"), "Capital Financial Group Inc.")
+        self.assertEqual(display_name("PW ADVISORS, LLC \\ FL"), "PW Advisors, LLC")
+        self.assertEqual(display_name("Charter Capital Management, LLC\\DE"), "Charter Capital Management, LLC")
+        self.assertEqual(display_name("ROSS\\JOHNSON & Associates LLC"), "ROSS\\JOHNSON & Associates LLC")  # not a tail
+        self.assertEqual(display_name("BERKSHIRE HATHAWAY INC /DE/"), "Berkshire Hathaway Inc.")
+
     def test_hedge_share_counts_master_and_feeder_funds_once(self):
         # Akre: summed private-fund gross assets 20.9% of RAUM, pooled-vehicle RAUM (5.D(f)) 10.6%.
         from ingest.adv import hedge_gav

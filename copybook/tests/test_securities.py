@@ -12,6 +12,11 @@ class SecuritiesTest(unittest.TestCase):
         self.assertEqual(clean_name("JPMORGAN CHASE & CO"), "Jpmorgan Chase")
         self.assertEqual(clean_name("Spotify Technology S.A."), "Spotify Technology")
         self.assertEqual(clean_name("AT&T INC."), "AT&T")
+        # SEC's ticker file writes some states with backslashes (Dec 27: "US Bancorp \\de\\" on 16 display names).
+        self.assertEqual(clean_name("US BANCORP \\DE\\"), "US Bancorp")
+        self.assertEqual(clean_name("GLADSTONE INVESTMENT CORPORATION\\DE"), "Gladstone Investment")
+        self.assertEqual(clean_name("California BanCorp \\ CA"), "California BanCorp")
+        self.assertEqual(clean_name("Viridian Therapeutics, Inc.\\DE"), "Viridian Therapeutics")
 
     def test_cut_off_issuer_names_drop_the_fragment(self):
         # 13F nameOfIssuer cut mid-suffix: a member's alert showed "Crinetics Pharmaceuticals in".
