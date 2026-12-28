@@ -2,6 +2,13 @@
  "about": "Copybook data changelog: methodology changes, restatements and corrections, newest first. Append-only: entries are added, never edited away. Published as data/changelog.json by build.py.",
  "entries": [
   {
+   "id": "2026-12-28-tickers-and-names",
+   "date": "2026-12-28",
+   "kind": "data",
+   "title": "Sysco and Accendra Health tickers are back, and 16 company names lose a stray state tag",
+   "body": "This fixes labels. No holding, share count or dollar value changed. When SEC renamed two companies in its ticker file, Copybook lost the ticker on Sysco's 009810862 (SYY) and Accendra Health's 04609E107 (ACCH), so ACCH holder lookups found nothing. Both tickers are now pinned from SEC's ticker file: ACCH is Accendra Health, CIK 75252. 009810862 now shows SEC's current name, Sysco Holdings. Because two tickers now share the name Accendra Health, both show their ticker: Accendra Health (ACCH) and Accendra Health (ACH). Sixteen company names also kept the state of incorporation that SEC writes after a backslash, such as \"US Bancorp \\\\de\\\\\" and \"Gladstone Investment Corporation\\\\de\". They now read like every other name: US Bancorp, Gladstone Investment, Kvh Industries, Lifecore Biomedical, California BanCorp, Universal Display and Viridian Therapeutics."
+  },
+  {
    "id": "2026-12-27-fund-shares-in-holders",
    "date": "2026-12-27",
    "kind": "methodology",
