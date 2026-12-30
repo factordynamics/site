@@ -66,10 +66,13 @@ def key_shares(data: Path) -> dict:
     KEYS_MIN_SHARE of its objects in the reference that loses more than KEYS_DROP of that share fails the gate (Dec 4:
     gene's cold run wrote 355 pages without long_value, h/ index previews without change fields, 9% of rows without
     display_name)."""
-    def walk(o, path: str, depth: int, acc: dict) -> None:
+    def walk(o, path: str, depth: int, acc: dict, forms: bool = False) -> None:
         if isinstance(o, list):
             for v in o:
-                walk(v, path + "[]", depth, acc)
+                # events.json mixes Form 4 and Schedule 13D/13G events, which carry different fields: judge each form
+                # on its own, so a shift in the 30-day mix moves no share.
+                form = v.get("form") if forms and path == ".events" and isinstance(v, dict) else None
+                walk(v, path + (f"[{form}]" if form else "[]"), depth, acc)
         elif isinstance(o, dict) and depth < 5:
             acc["objects"][path] = acc["objects"].get(path, 0) + 1
             many = len(o) > 200
@@ -77,7 +80,7 @@ def key_shares(data: Path) -> dict:
                 kp = f"{path}.{'*' if many else k}"
                 if not many:
                     acc["keys"][kp] = acc["keys"].get(kp, 0) + 1
-                walk(v, kp, depth + 1, acc)
+                walk(v, kp, depth + 1, acc, forms)
 
     by: dict[str, list[str]] = {}
     for p in sorted(data.rglob("*.json")):
@@ -92,7 +95,7 @@ def key_shares(data: Path) -> dict:
             except (OSError, ValueError):
                 continue
             kind = t if t != "top" else "page" if isinstance(o, dict) and "slug" in o and "holdings" in o else rel
-            walk(o, "", 0, out.setdefault(kind, {"objects": {}, "keys": {}}))
+            walk(o, "", 0, out.setdefault(kind, {"objects": {}, "keys": {}}), forms=kind == "events.json")
     return out
 
 
@@ -100,10 +103,9 @@ def key_shares(data: Path) -> dict:
 # bulk.backfill_late last checked a shard against: a refetched shard starts without it, a new stored quarter makes every
 # value stale, and the check runs under a time budget. N1 (Dec 11) had it on 75% of shards against 98% live, yet only
 # 14% matched the current set. bulk.py logs that share instead (reported, not gated).
-# events.json is a 30-day stream: which forms are in it changes as days roll out of it, and amendment_no is a Schedule
-# 13D/13G field (Form 4 has none). Dec 17 07:00Z: 333 events filed Nov 16, the 13F deadline, aged out at once and
-# amendment_no fell from 94% to 78% of the stream with no field lost.
-NOT_JUDGED = {("f", ".backfill_checked"), ("events.json", ".events[].amendment_no")}
+# (events.json, judged per form in key_shares: Dec 17 07:00Z, 333 Schedule 13G events aged out of the 30-day stream at
+# once and amendment_no, a 13D/13G field Form 4 lacks, fell from 94% to 78% of all events with no field lost.)
+NOT_JUDGED = {("f", ".backfill_checked")}
 
 
 def lost_keys(ref: dict, new: dict) -> list[str]:
