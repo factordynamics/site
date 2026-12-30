@@ -128,6 +128,7 @@ class ParseTests(unittest.TestCase):
 
         self.assertTrue(row_overstated("02209S103", 48_505_483_000, 492_992))  # $98k/share
         self.assertFalse(row_overstated("084670108", 735_000 * 10, 10))  # BRK.A is real
+        self.assertFalse(row_overstated("H49983176", 1_471_346, 15))  # Lindt registered, ~$98k/share, is real
         self.assertFalse(row_overstated("67066G104", 186 * 1_000, 1_000))
 
     def test_thousands_scale_baupost_not_berkshire(self):

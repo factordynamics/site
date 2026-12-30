@@ -224,7 +224,9 @@ def unit_fix(pairs: list[tuple[float, float]]) -> float:
     return 1.0
 
 
-ABOVE_20K = {"084670108"}  # Berkshire Class A, the one US stock priced above $20k
+# Shares genuinely priced above $20k: Berkshire Class A, and Lindt & Spruengli's registered share (~$98k-$166k; Gardner
+# Russo & Quinn's 15 shares filed at $1.47M in 2026Q3 were divided to $1,471, every quarter since 2024Q4).
+ABOVE_20K = {"084670108", "H49983176"}
 
 
 def row_overstated(cusip: str, value: float, shares: float) -> bool:
